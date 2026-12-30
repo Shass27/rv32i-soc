@@ -6,8 +6,7 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
-HW = {"rv32i": REPO, "zmmul": Path(os.environ.get("ZMMUL_REPO", REPO.parent / "zmmul"))}
-MARCH = {"rv32i": "rv32i", "zmmul": "rv32i_zmmul"}
+MARCH = {"rv32i": "rv32i", "zmmul": "rv32i_zmmul"}  # same core for both, only the software differs
 VARIANTS = ["cpu", "acc", "acc_unroll", "acc_dma"]
 MODULES = ["sweeps", "robot.jobs", "llm.jobs"]
 CTYPE = {"int8": "int8_t", "int16": "int16_t", "int32": "int32_t", "uint32": "uint32_t"}
@@ -36,8 +35,8 @@ def src_hash(j):
     return h.hexdigest()[:12]
 
 
-def build_sim(isa, out):
-    hw = HW[isa] / "hardware/src"
+def build_sim(out):
+    hw = REPO / "hardware/src"
     srcs = [str(p) for p in sorted(hw.rglob("*.v")) if p.name != "wb_ram.v"]
     subprocess.run(["iverilog", "-I", str(hw / "bus"), "-s", "tb_bench", "-o", str(out), *srcs, str(HERE / "tb_bench.v")],
                    check=True, stderr=subprocess.DEVNULL)
@@ -110,7 +109,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--smoke", action="store_true")
     ap.add_argument("--only", default="")
-    ap.add_argument("--isa", nargs="+", default=["rv32i", "zmmul"], choices=list(HW))
+    ap.add_argument("--isa", nargs="+", default=["rv32i", "zmmul"], choices=list(MARCH))
     ap.add_argument("--variants", nargs="+", default=VARIANTS, choices=VARIANTS)
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--max-cycles", type=int, default=400_000_000)
@@ -127,14 +126,13 @@ def main():
     todo = [(j, i, v) for j in jobs for i in a.isa for v in a.variants if done.get(key(j, i, v)) != src_hash(j)]
     print(f"{len(jobs)} jobs, {len(todo)} runs to do, {a.workers} workers", flush=True)
     simdir = Path(tempfile.mkdtemp(prefix="bench_sim_"))
-    for i in a.isa:
-        build_sim(i, simdir / i)
+    build_sim(simdir / "sim")
     bad = 0; t0 = time.time()
     fresh = a.smoke or not out.exists()
     with out.open("w" if fresh else "a", newline="") as f, ProcessPoolExecutor(a.workers) as ex:
         w = csv.DictWriter(f, FIELDS)
         if fresh: w.writeheader()
-        fut = {ex.submit(run_one, j, i, v, simdir / i, a.max_cycles): (j, i, v) for j, i, v in todo}
+        fut = {ex.submit(run_one, j, i, v, simdir / "sim", a.max_cycles): (j, i, v) for j, i, v in todo}
         for n, x in enumerate(as_completed(fut), 1):
             j, i, v = fut[x]; rows, err = x.result()
             if err:

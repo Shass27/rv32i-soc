@@ -22,7 +22,7 @@ if __name__ == "__main__":
     todo = [(j, v) for j in jobs for v in run.VARIANTS if done.get(run.key(j, "rv32i", v)) != run.src_hash(j)]
     print(f"{len(todo)} runs to do", flush=True)
     sim = Path(tempfile.mkdtemp(prefix="fastmul_")) / "sim"
-    run.build_sim("rv32i", sim)
+    run.build_sim(sim)
     out = OUT.with_name("smoke.csv") if a.smoke else OUT
     fresh = a.smoke or not out.exists()
     bad, t0 = 0, time.time()

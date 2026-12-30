@@ -49,7 +49,7 @@ class Trace:
         same(r["x"], acc)
         return a, r, out
 
-def make(stage, name, layer, pos, n, defs, arrays, expect):
+def make(stage, name, layer, pos, n, defs, arrays, expect):  # app and seed are set by build()
     d = {f"S_{s}": i for i, s in enumerate(STAGES)}
     d.update(STAGE=STAGES.index(stage), **{k: f"({int(v)})" for k, v in defs.items()})
     names = PHASES[stage]
@@ -57,10 +57,10 @@ def make(stage, name, layer, pos, n, defs, arrays, expect):
     return job("llm", f"{name}_L{layer}_P{pos}_n{n}", 0, "llm/llm.c", d, arrays,
                {k: i32(v) for k, v in expect.items()}, phases)
 
-def build():
+def build(query=QUERY, new=NEW, app="llm", seed=0):
     model = llm_int.Int(trace=True)
     store = rag_int.Store(model)
-    run = rag_int.pipeline(model, store, QUERY, n=NEW)
+    run = rag_int.pipeline(model, store, query, n=new)
     head, t, out = np.load(rag_int.HEAD), Trace(model.trace), []
 
     # retrieval
@@ -152,7 +152,7 @@ def build():
             assert int(best) == tokens[fed]
             fed, last_h = fed + 1, h[:, -1]
         pos += n
-    assert fed == len(tokens) == len(prompt) + NEW
+    assert fed == len(tokens) == len(prompt) + new
 
     # decision head
     m1, a1 = t.take("mm"); same(m1["b"][:, 0], last_h)
@@ -162,7 +162,7 @@ def build():
     assert t.peek() is None and int(act) == run["action"]
     out.append(make("HEAD", "head", 5, pos - 1, 1, {"S1": re_["s"]},
                     dict(w1=i32(head["w1"]), h=i32(last_h), w2=i32(head["w2"])), dict(z=z[:, 0], act=[act])))
-    return out, len(prompt)
+    return [dict(j, app=app, seed=seed) for j in out], len(prompt)
 
 def jobs(smoke=False):
     out, n_prompt = build()

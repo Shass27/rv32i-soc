@@ -25,10 +25,10 @@ def state(seed):
                 q=q.astype(np.int32), qd=qd, waypoints=way)
 
 
-def jobs(smoke=False):
+def jobs(smoke=False, seeds=range(5)):
     p = R.load_policy()
     out = []
-    for seed in range(1 if smoke else 5):
+    for seed in seeds[:1] if smoke else seeds:
         st = state(seed)
         r = R.tick(st, p)
         t_now = st.pop("t")

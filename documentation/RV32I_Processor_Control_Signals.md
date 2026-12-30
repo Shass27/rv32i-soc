@@ -59,7 +59,7 @@ This document summarizes the major control signals used across the RV32I single-
 | Item | Module | Description |
 |---|---|---|
 | PROG_FILE | inst_mem | Hex image loaded with `$readmemh`; default `"hardware/src/core/if/program.hex"` (resolved from the repo root). Override to run another image. |
-| i_b_we, i_b_addr, i_b_wdat, o_b_rdat | data_memory | Port B, shared by DMA and SORT (wired to `b_we/b_addr/b_wdat/b_rdat`, the `dma_busy` mux in `cpu_top_wb`). Asynchronous word read (`o_b_rdat = memory[i_b_addr>>2]`), synchronous full-word write on `i_b_we`, no `TOHOST` check. Both ports share one `always @(posedge clk)` write block: `if (MemWrite) ... else if (i_b_we)`, so a same-cycle collision is resolved in favour of the CPU (port B write dropped). The CPU write is gated by `~dma_busy`, but nothing gates it while SORT runs, so a CPU store during a sort can discard a SORT write. |
+| i_b_we, i_b_addr, i_b_wdat, o_b_rdat | data_memory | Port B, shared by DMA and SORT (wired to `b_we/b_addr/b_wdat/b_rdat`, the `dma_busy` mux in `cpu_top_wb`). Asynchronous word read (`o_b_rdat = memory[i_b_addr>>2]`), synchronous full-word write on `i_b_we`, no `TOHOST` check. Both ports share one `always @(posedge clk)` write block: `if (MemWrite) ... else if (i_b_we)`, so a same-cycle collision is resolved in favour of the CPU (port B write dropped). The CPU write (`ram_we`) is gated by `~dma_busy`, and `ram_we` in turn holds SORT off, so neither can lose a write. |
 | MEM_SIZE = 4097 | data_memory | Words in the local memory array (`memory[0:MEM_SIZE-1]`), preloaded with `$readmemh("hardware/src/core/mem/data.hex", memory)` (resolved from the repo root). The array has `(* ram_style = "distributed" *)` (asynchronous reads). |
 | TOHOST_ADDR = 32'h000001c0 | data_memory | Address watched by the riscv-tests proxy. A write to it is intercepted (not stored in `memory`): value `1` prints `TOHOST: PASS` and calls `$finish`; any other nonzero value prints `TOHOST: FAIL` and calls `$finish`; `0` is only recorded in the internal `tohost` reg and simulation continues. |
 | pc | alu_module | See table above (`AUIPC_OP` only). |
@@ -87,7 +87,9 @@ Bottom 64 KB is served by local `data_memory`; any load/store with `ALU_result[3
 | sort_b_we | 1 | `wb_sort.o_mem_we`; SORT port-B write enable. |
 | sort_b_addr, sort_b_wdat | 32 | `wb_sort.o_mem_addr` / `o_mem_wdata`. |
 | sort_b_rdat | 32 | `= b_rdat`; read data back to `wb_sort.i_mem_rdata`. |
-| sort_mem_grant | 1 | `~dma_busy`; into `wb_sort.i_mem_grant`. The DMA has priority on port B. |
+| ram_we | 1 | `MemWrite & ~io_sel & ~mat_sel & ~dma_busy`; port A write enable. |
+| sort_mem_grant | 1 | `~dma_busy & ~ram_we`; into `wb_sort.i_mem_grant`. The DMA has priority on port B, and SORT waits one cycle for each CPU store. |
+| dma_mat_we | 1 | `wb_dma.o_mat_we`; DMA write enable into the matrix window, using `dma_b_addr` / `dma_b_wdat`. |
 | b_we, b_addr, b_wdat | 1 / 32 / 32 | Port-B mux into `data_memory`: `dma_busy ? dma_b_* : sort_b_*`. |
 | b_rdat | 32 | `data_memory.o_b_rdat`; feeds `wb_dma.i_b_rdat` and `sort_b_rdat`. |
 | mem_rdata_local | 32 | `data_memory` read output. |
@@ -259,6 +261,7 @@ Single-channel word-copy DMA (any address to any address). Instantiated as `u_dm
 | o_b_addr | out | 32 | Port B byte address (`WR ? DST : SRC`); wired to `dma_b_addr`. |
 | o_b_wdat | out | 32 | Port B write data (the fetched word); wired to `dma_b_wdat`. |
 | i_b_rdat | in | 32 | Port B read data (`b_rdat`, shared with SORT). |
+| o_mat_we | out | 1 | Matrix-window write enable (`dma_mat_we`), high in `WR` when `DST` is inside the window; address and data are `o_b_addr` / `o_b_wdat`. |
 | o_busy | out | 1 | `state != IDLE`; becomes `dma_busy`. |
 
 | Offset (from 0x2000_0000) | Name | Description |
@@ -280,7 +283,7 @@ Merge-sort accelerator (bottom-up, ascending, unsigned compare `left <= right`) 
 | Port | Dir | Width | Description |
 |---|---|---|---|
 | i_wb_clk, i_wb_rst | in | 1 | Clock, synchronous reset (`clk`, `reset`). |
-| i_mem_grant | in | 1 | Port-B grant (`sort_mem_grant = ~dma_busy`). |
+| i_mem_grant | in | 1 | Port-B grant (`sort_mem_grant = ~dma_busy & ~ram_we`). |
 | i_wb_adr, i_wb_dat | in | 32 | Address / write data (`m_adr` / `m_dat`, broadcast). |
 | i_wb_we, i_wb_stb, i_wb_cyc | in | 1 | Slave control (`m_we`, `sort_stb`, `sort_cyc`). |
 | o_wb_dat | out | 32 | Registered register read data. |
@@ -310,7 +313,7 @@ Caveats (from the RTL, not simulated):
 - A wb_sort access costs 4 CPU cycles (see the IO-split section). The master holds `cyc & stb` for the ACK cycle too, so the slave sees the access twice: register writes are idempotent, and a CTRL START write raises `start` for two cycles, which is harmless because only IDLE samples it.
 - SRC/DST/LEN are not write-protected while BUSY, and `length`, `src_addr` and `dst_addr` are re-read live (INIT, PREPARE, PASS_DONE, copy-back), so changing them mid-sort corrupts the result. A START while BUSY is lost.
 - SRC and DST are byte addresses into the local `data_memory` only (no bounds check; beyond `MEM_SIZE` reads are X). The ping-pong design implies a scratch region the size of the data at DST, and `SRC == DST` with `LEN >= 2` merges in place and appears to be unsafe; use distinct, non-overlapping buffers.
-- A CPU store to local memory during a sort wins over a SORT port-B write in `data_memory`, which silently drops the SORT write.
+- A CPU store to local memory during a sort withdraws `i_mem_grant` for that cycle; SORT holds its pending write and retries, so nothing is lost.
 
 ## wb_err / wb_ram
 
@@ -365,7 +368,7 @@ Caveats (from the RTL, not simulated):
 | WB_ERR_BASE | 32'hFFFF_0000 |
 | WB_ERR_END | 32'hFFFF_FFFF |
 
-Caveat: the `wb_defs.vh` header describes regions by top byte, and `WB_ERR_*` suggests a 0xFFFF_xxxx range. The real decode uses `adr[31:10]` (RAM) and `adr[31:16]` (MAC `16'h1000`, DMA `16'h2000`, SORT `16'h3000`, SEARCH `16'h5000`), and the error slave is a catch-all, so e.g. 0x0000_0800 (outside the 1 KB RAM), 0x1001_0000, 0x2001_0000, 0x3001_0000 and 0x4000_0000 (the matrix window is core-local, so a DMA transfer aimed at it ends in `wb_err`) hit `wb_err`. The DMA and SORT each own a full 64 KB slot (DMA registers alias every 32 bytes, SORT every 64). In the SoC the low 64 KB never reaches the bus (`io_sel`), so RAM-slot addresses are unreachable there.
+Caveat: the `wb_defs.vh` header describes regions by top byte, and `WB_ERR_*` suggests a 0xFFFF_xxxx range. The real decode uses `adr[31:10]` (RAM) and `adr[31:16]` (MAC `16'h1000`, DMA `16'h2000`, SORT `16'h3000`, SEARCH `16'h5000`), and the error slave is a catch-all, so e.g. 0x0000_0800 (outside the 1 KB RAM), 0x1001_0000, 0x2001_0000, 0x3001_0000 hit `wb_err`. 0x4000_0000 (the matrix window) is core-local: CPU and DMA writes go straight to `matrix_mem`, but a DMA read from it ends in `wb_err`. The DMA and SORT each own a full 64 KB slot (DMA registers alias every 32 bytes, SORT every 64). In the SoC the low 64 KB never reaches the bus (`io_sel`), so RAM-slot addresses are unreachable there.
 
 > Signal names follow the RTL as implemented. `branch_logic`, `jump_logic` and `imm_gen` are the real module identifiers. The final PC target is selected in `cpu_top_wb` (`jump ? jump_target : branch_target`); the PC then chooses between `target` and `pc + 4` using `branch_taken | jump1 | jump2`, unless `stall` holds it.
 

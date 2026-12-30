@@ -3,7 +3,8 @@
 module tb_writeback_mux;
 
     reg        MemToReg;
-    reg        jump;
+    reg        jump1;
+    reg        jump2;
 
     reg [31:0] alu_result;
     reg [31:0] mem_rdata;
@@ -17,7 +18,8 @@ module tb_writeback_mux;
 
     writeback_mux dut (
         .MemToReg     (MemToReg),
-        .jump         (jump),
+        .jump1        (jump1),
+        .jump2        (jump2),
         .alu_result   (alu_result),
         .mem_rdata    (mem_rdata),
         .jump_ret_addr(jump_ret_addr),
@@ -36,13 +38,14 @@ module tb_writeback_mux;
 
         // =================================================
         // Test 1: Normal ALU instruction
-        // jump = 0
+        // jump1 = jump2 = 0
         // MemToReg = 0
         //
         // Expected = alu_result
         // =================================================
 
-        jump     = 0;
+        jump1    = 0;
+        jump2    = 0;
         MemToReg = 0;
 
         #10;
@@ -56,13 +59,14 @@ module tb_writeback_mux;
 
         // =================================================
         // Test 2: Load instruction
-        // jump = 0
+        // jump1 = jump2 = 0
         // MemToReg = 1
         //
         // Expected = mem_rdata
         // =================================================
 
-        jump     = 0;
+        jump1    = 0;
+        jump2    = 0;
         MemToReg = 1;
 
         #10;
@@ -75,15 +79,15 @@ module tb_writeback_mux;
 
 
         // =================================================
-        // Test 3: JAL / JALR
-        // jump = 1
+        // Test 3: JAL
+        // jump1 = 1
         //
         // Expected = jump_ret_addr
         //
         // Notice that jump has priority over MemToReg
         // =================================================
 
-        jump     = 1;
+        jump1    = 1;
         MemToReg = 0;
 
         #10;
@@ -96,13 +100,29 @@ module tb_writeback_mux;
 
 
         // =================================================
+        // Test 3b: JALR (jump2 alone)
+        // =================================================
+
+        jump1    = 0;
+        jump2    = 1;
+
+        #10;
+
+        if (wb_data == 32'h33333333)
+            $display("PASS: JALR writeback");
+        else
+            $display("FAIL: JALR writeback -> got %h",
+                     wb_data);
+
+
+        // =================================================
         // Test 4: Jump priority
         //
         // Even if MemToReg = 1,
         // jump must select jump_ret_addr.
         // =================================================
 
-        jump     = 1;
+        jump2    = 1;
         MemToReg = 1;
 
         #10;

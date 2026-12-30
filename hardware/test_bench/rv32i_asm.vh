@@ -4,7 +4,7 @@
 // Argument order follows the assembly text, except stores and branches
 // where the register reading order is (base/rs1, src/rs2, imm):
 //   ADDI(rd, rs1, imm)     LW(rd, rs1, imm)     LUI(rd, imm20)
-//   SW(rs1, rs2, imm)      BNE(rs1, rs2, off)   JAL(rd, off)
+//   SW(rs1, rs2, imm)      BNE(rs1, rs2, off)   JAL(rd, off)   JALR(rd, rs1, imm)
 // Branch/jump offsets are in bytes, relative to the instruction itself.
 
 // ---- register names ----
@@ -23,7 +23,8 @@ localparam [6:0] OPC_LOAD   = 7'b0000011,
                  OPC_STORE  = 7'b0100011,
                  OPC_LUI    = 7'b0110111,
                  OPC_BRANCH = 7'b1100011,
-                 OPC_JAL    = 7'b1101111;
+                 OPC_JAL    = 7'b1101111,
+                 OPC_JALR   = 7'b1100111;
 
 // ---- format encoders ----
 function [31:0] enc_i (input [11:0] imm, input [4:0] rs1, input [2:0] f3, input [4:0] rd, input [6:0] op);
@@ -55,3 +56,4 @@ function [31:0] SW   (input [4:0] rs1, input [4:0] rs2, input [11:0] imm); SW  =
 function [31:0] BEQ  (input [4:0] rs1, input [4:0] rs2, input [12:0] off); BEQ  = enc_b(off, rs2, rs1, 3'b000, OPC_BRANCH); endfunction
 function [31:0] BNE  (input [4:0] rs1, input [4:0] rs2, input [12:0] off); BNE  = enc_b(off, rs2, rs1, 3'b001, OPC_BRANCH); endfunction
 function [31:0] JAL  (input [4:0] rd, input [20:0] off);            JAL  = enc_j(off, rd, OPC_JAL);                  endfunction
+function [31:0] JALR (input [4:0] rd, input [4:0] rs1, input [11:0] imm); JALR = enc_i(imm, rs1, 3'b000, rd, OPC_JALR); endfunction

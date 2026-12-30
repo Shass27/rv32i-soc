@@ -25,15 +25,15 @@ BUS_TBS = $(wildcard $(TB_DIR)/bus/tb_*.v)
 # vvp always exits 0, so exit 1 if any log line has FAIL that is not "FAIL: 0" (awk: same on BSD and GNU)
 CHECK_LOG = awk '/FAIL/ && !/FAIL: *0/ {bad=1} END {exit bad}' $(1)
 
-# SORT SoC testbench (CPU programs the sorter; loads program_sort.hex from the repo root)
-SORT_TB_FILE = $(TB_DIR)/tb_cpu_top_wb_sort.v
-SORT_OUT = $(BUILD_DIR)/cpu_sort_tb.out
+# Full-SoC testbench: MAC, SORT, SEARCH and DMA, alone and together
+SOC_TB_FILE = $(TB_DIR)/tb_cpu_top_wb_soc.v
+SOC_OUT = $(BUILD_DIR)/cpu_soc_tb.out
 
 # Output executable
 OUT = $(BUILD_DIR)/cpu_tb.out
 
 # Default target
-all: compile run sort
+all: run soc bus stage
 
 # Create build directory if it doesn't exist
 $(BUILD_DIR):
@@ -51,12 +51,12 @@ run: compile
 	@$(VVP) $(OUT) | tee $(BUILD_DIR)/cpu_tb.log
 	@$(call CHECK_LOG,$(BUILD_DIR)/cpu_tb.log) || { echo "SoC testbench FAILED"; exit 1; }
 
-# Compile and run the SORT SoC testbench, fail on any FAIL
-sort: $(BUILD_DIR) $(SRC_FILES) $(SORT_TB_FILE)
-	@echo "Running SORT SoC simulation..."
-	$(IVERILOG) $(IFLAGS) -o $(SORT_OUT) $(SRC_FILES) $(SORT_TB_FILE)
-	@$(VVP) $(SORT_OUT) | tee $(BUILD_DIR)/cpu_sort_tb.log
-	@$(call CHECK_LOG,$(BUILD_DIR)/cpu_sort_tb.log) || { echo "SORT SoC testbench FAILED"; exit 1; }
+# Compile and run the full-SoC testbench, fail on any FAIL
+soc: $(BUILD_DIR) $(SRC_FILES) $(SOC_TB_FILE)
+	@echo "Running full-SoC simulation..."
+	$(IVERILOG) $(IFLAGS) -s tb_cpu_top_wb_soc -o $(SOC_OUT) $(SRC_FILES) $(SOC_TB_FILE)
+	@$(VVP) $(SOC_OUT) | tee $(BUILD_DIR)/cpu_soc_tb.log
+	@$(call CHECK_LOG,$(BUILD_DIR)/cpu_soc_tb.log) || { echo "Full-SoC testbench FAILED"; exit 1; }
 
 # Run every bus testbench, stop at the first failure
 bus: $(BUILD_DIR)
@@ -69,10 +69,23 @@ bus: $(BUILD_DIR)
 	done; \
 	echo "All bus testbenches passed."
 
+# Unit benches; top is the first module in the file, and printing neither PASS nor FAIL is a failure
+STAGE_TBS = $(wildcard $(TB_DIR)/stage/*/*.v)
+stage: $(BUILD_DIR)
+	@for tb in $(STAGE_TBS); do \
+		name=$$(basename $$tb .v); \
+		top=$$(awk '/^module/ {sub(/[^A-Za-z0-9_].*/, "", $$2); print $$2; exit}' $$tb); \
+		echo "== $$name"; \
+		$(IVERILOG) $(IFLAGS) -s $$top -o $(BUILD_DIR)/$$name.out $(SRC_DIR)/*/*.v $$tb || exit 1; \
+		$(VVP) $(BUILD_DIR)/$$name.out | tee $(BUILD_DIR)/$$name.log; \
+		grep -qE 'PASS|FAIL' $(BUILD_DIR)/$$name.log && $(call CHECK_LOG,$(BUILD_DIR)/$$name.log) || { echo "$$name FAILED"; exit 1; }; \
+	done; \
+	echo "All stage testbenches passed."
+
 # Clean build artifacts
 clean:
 	@echo "Cleaning up..."
 	rm -rf $(BUILD_DIR)
 	rm -f *.vcd
 
-.PHONY: all compile run sort bus clean
+.PHONY: all compile run soc bus stage clean

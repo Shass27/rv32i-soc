@@ -266,6 +266,7 @@ module tb_data_memory;
 
         // SB offset 1
 
+        dut.memory[1] = 32'hAABBCCDD;
         mem_addr = 32'h00000005;
         rs2_data = 32'h00000022;
 
@@ -281,6 +282,7 @@ module tb_data_memory;
 
         // SB offset 2
 
+        dut.memory[1] = 32'hAABBCCDD;
         mem_addr = 32'h00000006;
         rs2_data = 32'h00000033;
 
@@ -296,6 +298,7 @@ module tb_data_memory;
 
         // SB offset 3
 
+        dut.memory[1] = 32'hAABBCCDD;
         mem_addr = 32'h00000007;
         rs2_data = 32'h00000044;
 

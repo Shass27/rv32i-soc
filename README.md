@@ -22,8 +22,7 @@ A single-cycle RISC-V RV32I core in Verilog, extended into a small SoC: a Wishbo
 rv32i-soc/
 ├── README.md
 ├── LICENSE
-├── Makefile                           # make run / sort / compile / bus / clean
-├── program_sort.hex                   # 10-word driver for tb_cpu_top_wb_sort.v
+├── Makefile                           # make run / soc / bus / stage / compile / clean
 ├── build/                             # Generated simulation outputs (gitignored)
 ├── documentation/
 │   ├── RV32I_Processor_Control_Signals.md
@@ -40,7 +39,7 @@ rv32i-soc/
     │   │   ├── wb_mac_accel.v         # 4x4 systolic matrix-multiply (MAC) slave
     │   │   ├── wb_dma.v               # DMA controller (slave registers + bus master)
     │   │   ├── wb_sort.v              # Merge-sort accelerator (slave registers + data_memory port B)
-│   │   ├── wb_search_accel.v      # Binary-search accelerator (array + registers in the slave)
+    │   │   ├── wb_search_accel.v      # Binary-search accelerator (array + registers in the slave)
     │   │   ├── wb_err.v               # Catch-all error slave
     │   │   └── wb_ram.v               # Testbench-only RAM slave
     │   └── core/
@@ -68,9 +67,7 @@ rv32i-soc/
     │           └── writeback_mux.v    # Selects ALU result, memory data, or return address
     └── test_bench/
         ├── tb_cpu_top_wb_mac.v        # Self-checking SoC testbench (CPU + matrix MAC + DMA), make run
-        ├── tb_cpu_top_wb_sort.v       # Self-checking SoC testbench (SORT), make sort
-        ├── tb_cpu_search.v            # CPU-driven SEARCH bench (one search)
-        ├── tb_cpu_search_multi.v      # CPU-driven SEARCH bench (several searches; same module name)
+        ├── tb_cpu_top_wb_soc.v        # Self-checking full-SoC testbench (MAC, SORT, SEARCH, DMA, alone and together), make soc
         ├── rv32i_asm.vh               # Tiny RV32I assembler functions
         ├── mac_driver.vh              # Used by make run: CPU fills the matrix window, runs the MAC, DMA copies C to RAM
         ├── bus/
@@ -81,9 +78,8 @@ rv32i-soc/
         │   ├── tb_wb_dma.v
         │   ├── tb_wb_sort.v
         │   ├── tb_wb_search_accel.v
-        │   ├── tb_wb_search_integration.v
-        │   └── tb_wb_data.hex
-        └── stage/                     # Per-stage unit testbenches (ex, id, if, mem, wb)
+        │   └── tb_wb_search_integration.v
+        └── stage/                     # Per-stage unit testbenches (ex, id, if, mem, wb), make stage
             └── mem/tb_dp_mem.v        # Dual-port data_memory testbench
 ```
 
@@ -134,7 +130,7 @@ Top level is [`cpu_top_wb.v`](hardware/src/core/cpu_top_wb.v) (module `cpu_top_w
   RV32I core ───► matrix_mem (0x4000_0000, write-only `sw` window, mat_sel) ──► wb_mac_accel (256-bit tile)
 ```
 
-`u_dma` appears twice: as a slave (its register page) and as a second bus master. The 2:1 mux hands the bus to the DMA while `dma_busy` is high; `ACK`/`ERR` go only to the current owner, read data goes to both. `u_matmem` is not on the bus: the core writes it directly and `wb_mac_accel` reads it through its tile port. `u_sort` is a plain slave on the bus but reaches `data_memory` through port B, which it shares with the DMA: while `dma_busy` is high the DMA owns port B and the sorter pauses (`sort_mem_grant = ~dma_busy`).
+`u_dma` appears twice: as a slave (its register page) and as a second bus master. The 2:1 mux hands the bus to the DMA while `dma_busy` is high; `ACK`/`ERR` go only to the current owner, read data goes to both. `u_matmem` is not on the bus: the core or the DMA writes it directly and `wb_mac_accel` reads it through its tile port. `u_sort` is a plain slave on the bus but reaches `data_memory` through port B, which it shares with the DMA: while `dma_busy` is high the DMA owns port B and the sorter pauses. It also pauses for each CPU store to `data_memory` (`sort_mem_grant = ~dma_busy & ~ram_we`).
 
 **Flavour:** Wishbone Classic, non-pipelined, zero wait-state (`ACK` is combinational, `cyc & stb`), word-only. There is no `SEL`, so `SB`/`SH` to IO space write a full word. Signals: `CYC`, `STB`, `WE`, `ADR`, `DAT` (master to slave); `ACK`, `ERR`, `DAT` (slave to master). `ADDR_WIDTH = DATA_WIDTH = 32`. `wb_master` runs an effective IDLE → ACTIVE → IDLE FSM.
 
@@ -151,7 +147,7 @@ Local `data_memory` owns `0x0000_0000`-`0x0000_FFFF`. The matrix window (`MAT_BA
 | `dma_busy` | DMA is copying: it owns the bus and the CPU is frozen |
 | `wb_req` | `io_sel & ~wb_busy & ~wb_done & ~dma_busy` |
 | `stall` | `~wb_done & (io_sel \| dma_busy)` (freezes the PC) |
-| Port A write | `MemWrite & ~io_sel & ~dma_busy` (a frozen `SW` cannot collide with DMA port B) |
+| `ram_we` | `MemWrite & ~io_sel & ~mat_sel & ~dma_busy`: port A write (a frozen `SW` cannot collide with DMA port B) |
 | `RegWrite_gated` | `RegWrite & ~stall` |
 | `mem_rdata` | `io_sel ? wb_rdat : mat_sel ? 0 : mem_rdata_local` (the window is write-only, loads read 0) |
 
@@ -171,7 +167,7 @@ A bus store takes 3 core cycles (4 to `wb_sort`, whose `ACK` is registered); a l
 | `wb_search_accel` | `adr[31:16] == 16'h5000` | `0x5000_0000`-`0x5000_FFFF` (64 KB) | 32 KB array + registers; see [Accelerators and Analysis](#accelerators-and-analysis) |
 | `wb_err` | catch-all (`~sel_ram & ~sel_mac & ~sel_dma & ~sel_sort & ~sel_search`) | everything else | Always `ERR`, never `ACK`, reads 0 |
 
-`0x4000_0000` is not a bus slave (it is the core-local matrix window), so a DMA transfer aimed at it goes to `wb_err`. Bus errors are observed, not trapped: `wb_err_flag` is observation-only and there is no trap. `o_irq` of the MAC is tied off.
+`0x4000_0000` is not a bus slave (it is the core-local matrix window), so it never reaches `wb_err`: the DMA writes it directly. Using it as a DMA *source* does go to `wb_err`, because the window is write-only. Bus errors are observed, not trapped: `wb_err_flag` is observation-only and there is no trap. `o_irq` of the MAC is tied off.
 
 </details>
 
@@ -184,7 +180,7 @@ Three accelerators offload work from the CPU. Expand each for its register map, 
 
 [`wb_mac_accel.v`](hardware/src/bus/wb_mac_accel.v) computes `C = A(4xK) * B(Kx4)`: signed 32-bit inputs, signed 64-bit outputs, on a 4x4 output-stationary systolic array of 16 multiply-accumulate PEs. One K step (a 4x4 outer product, 16 MACs) is issued per clock. Params: `K_MAX = 256`, `MEM_LAT = 0` (combinational tile read, `1` = registered), `MULT_PIPE = 0` (`1` registers the product, +1 cycle). The operands come from the core-local [`matrix_memory.v`](hardware/src/core/mem/matrix_memory.v), not over the bus, so the slave only holds the result and control registers.
 
-**Matrix window:** software fills `matrix_mem` with ordinary `sw` stores to `MAT_BASE = 0x4000_0000` (8 KB for `K_MAX = 256`), laid out like C arrays: `int32_t A[4][K_MAX]` at word offset 0 (row pitch `K_MAX`), `int32_t B[K_MAX][4]` at word offset `4*K_MAX`. Only the first `K` columns of A and `K` rows of B are used. The window is write-only (loads read 0, `SB`/`SH` are ignored), takes 1 cycle per store, and is not on the bus, so the DMA cannot fill it.
+**Matrix window:** software fills `matrix_mem` with ordinary `sw` stores to `MAT_BASE = 0x4000_0000` (8 KB for `K_MAX = 256`), laid out like C arrays: `int32_t A[4][K_MAX]` at word offset 0 (row pitch `K_MAX`), `int32_t B[K_MAX][4]` at word offset `4*K_MAX`. Only the first `K` columns of A and `K` rows of B are used. The window is write-only (loads read 0, `SB`/`SH` are ignored), takes 1 cycle per store, and is not on the bus. The DMA can fill it from local memory at 2 cycles per word.
 
 <details>
 <summary><b>Register map</b></summary>
@@ -229,7 +225,7 @@ Including the minimum window fill (512 stores) the K = 64 totals are ~583 cycles
 
 </details>
 
-**Tests:** `tb_wb_mac_accel` (bus-level, 72 tests; run it alone with `iverilog -g2012 -o sim hardware/src/bus/wb_mac_accel.v hardware/test_bench/bus/tb_wb_mac_accel.v`, add `-Ptb_wb_mac_accel.MEM_LAT=1 -Ptb_wb_mac_accel.MULT_PIPE=1` for the other options; only the defaults are exercised by `make bus`), `tb_wb_dma` (the DMA drives the MAC's registers and copies its results) and `tb_cpu_top_wb_mac` (the CPU fills the window with `sw`; `make run`).
+**Tests:** `tb_wb_mac_accel` (bus-level, 72 tests; run it alone with `iverilog -g2012 -o sim hardware/src/bus/wb_mac_accel.v hardware/test_bench/bus/tb_wb_mac_accel.v`, add `-Ptb_wb_mac_accel.MEM_LAT=1 -Ptb_wb_mac_accel.MULT_PIPE=1` for the other options; only the defaults are exercised by `make bus`), `tb_wb_dma` (the DMA drives the MAC's registers and copies its results), `tb_cpu_top_wb_mac` (the CPU fills the window with `sw`; `make run`) and `tb_cpu_top_wb_soc` (CPU fill and DMA fill, K up to 64; `make soc`).
 
 </details>
 
@@ -253,7 +249,7 @@ Registers are selected by `adr[5:2]`, so the page aliases every 64 bytes. Unlike
 
 </details>
 
-**Sequence:** write `SRC` → `DST` → `LEN` → `START` → poll `STATUS.DONE` → read the sorted words from `DST`. The CPU is **not** stalled while sorting (unlike the DMA), so software must poll and must not touch the buffers meanwhile; a CPU store into `data_memory` in the same cycle as a sorter write wins and the sorter's write is dropped.
+**Sequence:** write `SRC` → `DST` → `LEN` → `START` → poll `STATUS.DONE` → read the sorted words from `DST`. The CPU is **not** stalled while sorting (unlike the DMA), so software must poll and must not touch the buffers meanwhile. CPU stores elsewhere in `data_memory` are safe: the sorter waits one cycle for each.
 
 **DMA interaction:** if the DMA starts during a sort, the sorter holds its pending write and resumes when `dma_busy` falls (checked by `tb_wb_sort`).
 
@@ -283,7 +279,7 @@ For N = 256 that is ~24.6k-36.9k software cycles against 10,967 for the sorter (
 
 </details>
 
-**Tests:** `tb_wb_sort` (bus-level, 103 tests over many lengths and patterns, 96 with a DMA interruption; prints `ALL TESTS PASSED`) and `tb_cpu_top_wb_sort` (the CPU runs `program_sort.hex`, programs the sorter and sorts 8 words at `0x100` into `0x140`; prints `PASS: CPU-driven SORT integration test passed.`). Run it with `make sort` (not part of `make run`).
+**Tests:** `tb_wb_sort` (bus-level, 103 tests over many lengths and patterns, 96 with a DMA interruption; prints `ALL TESTS PASSED`) and `tb_cpu_top_wb_soc` (the CPU programs the sorter for N = 1, 8, 13 and 64, while polling, while storing, and during a DMA copy; `make soc`).
 
 </details>
 
@@ -311,7 +307,7 @@ Register writes are ignored while busy. `START` clears `DONE`/`FOUND`/`ERROR`, s
 
 **Sequence:** write the sorted array → `LEN` → `KEY` → `CTRL = 1` → poll `STATUS.DONE` → check `STATUS.FOUND` / `ERROR` → read `RESULT` and `COMPS`. The CPU is **not** stalled while searching; the array cannot be modified until `DONE`.
 
-**Performance:** the engine does one compare per clock. A lower-bound search over `N` elements takes `floor(log2 N) + 1` loop iterations and then one finishing cycle (which does one more compare when the lower bound lies inside the array), so `COMPS` is at most `floor(log2 N) + 2` and the slave is busy about `floor(log2 N) + 2` cycles *(derived from the RTL)*. `tb_wb_search_integration` and `tb_cpu_search` observe `COMPS = 4` for `N = 7`, `KEY = 12` (*simulated*).
+**Performance:** the engine does one compare per clock. A lower-bound search over `N` elements takes `floor(log2 N) + 1` loop iterations and then one finishing cycle (which does one more compare when the lower bound lies inside the array), so `COMPS` is at most `floor(log2 N) + 2` and the slave is busy about `floor(log2 N) + 2` cycles *(derived from the RTL)*. `tb_wb_search_integration` observes `COMPS = 4` for `N = 7`, `KEY = 12` (*simulated*).
 
 <details>
 <summary>Derived totals vs software estimate</summary>
@@ -327,7 +323,7 @@ A software binary search is an **estimate**: roughly 8-12 instructions per itera
 
 </details>
 
-**Tests:** `tb_wb_search_accel` (bus-level; prints `ALL SEARCH TESTS PASSED`), `tb_wb_search_integration` (through `wb_interconnect`; prints `ALL INTEGRATION TESTS PASSED`) and `tb_cpu_search` / `tb_cpu_search_multi` (the CPU programs the slave from instructions assembled in the bench; `tb_cpu_search` prints `ALL CPU-LEVEL SEARCH TESTS PASSED`). They are not in `make run`; `make bus` picks up the two bus-level ones.
+**Tests:** `tb_wb_search_accel` (bus-level; prints `ALL SEARCH TESTS PASSED`), `tb_wb_search_integration` (through `wb_interconnect`; prints `ALL INTEGRATION TESTS PASSED`) and `tb_cpu_top_wb_soc` (CPU and DMA loading, hits, misses, empty and over-long arrays; `make soc`). `make bus` runs the two bus-level ones.
 
 </details>
 
@@ -350,13 +346,14 @@ Registers alias every 32 bytes across `0x2000_0000`-`0x2000_FFFF`. `addr[1:0]` i
 
 </details>
 
-**Routing:** each side of the copy is chosen by address, like the CPU's `io_sel`. `addr[31:16] == 0` uses local `data_memory` port B (1 cycle, off the bus); anything else goes over the bus through the DMA's internal `wb_master` (3 cycles).
+**Routing:** each side of the copy is chosen by address, like the CPU's `io_sel`. `addr[31:16] == 0` uses local `data_memory` port B (1 cycle, off the bus); a destination inside the matrix window writes `matrix_mem` directly (1 cycle, off the bus); anything else goes over the bus through the DMA's internal `wb_master` (3 cycles).
 
 | Copy | Cycles/word |
 |------|-------------|
 | local → bus | 4 |
 | bus → local | 4 |
 | local → local | 2 |
+| local → matrix window | 2 |
 | bus → bus | 6 |
 
 **CPU halt:** while `BUSY` the CPU is frozen (`stall` includes `dma_busy`) and the bus mux gives the DMA ownership, so there is no polling: the `SW` to `CTRL` acts like a blocking `memcpy`, and the next instruction runs after the copy is done.
@@ -437,9 +434,10 @@ iverilog -I hardware/src/bus -I hardware/test_bench -o build/cpu_tb.out \
 
 ```bash
 make run      # compile + simulate the MAC/DMA SoC testbench, fail on any FAIL 
-make sort     # compile + simulate the SORT SoC testbench (loads program_sort.hex), fail on any FAIL
+make soc      # compile + simulate the full-SoC testbench (MAC, SORT, SEARCH, DMA), fail on any FAIL
 make compile  # compile only, build/cpu_tb.out
 make bus      # run every bench in hardware/test_bench/bus/tb_*.v, stop at the first failure
+make stage    # run every unit bench in hardware/test_bench/stage, stop at the first failure
 make clean    # remove build artifacts and *.vcd
 ```
 
@@ -493,8 +491,9 @@ surfer cpu_top_wb.vcd
 
 ## Known issues
 
-- **SEARCH moved to `0x5000_0000`.** It and SORT both decoded `0x3000_xxxx` in the merged branches, so SORT keeps `0x3000_0000` and SEARCH was relocated to `0x5000_0000` (the `tb_*search*` benches were updated to match).
-- **Duplicate module name.** `tb_cpu_search.v` and `tb_cpu_search_multi.v` both declare `module tb_cpu_search`; compile one at a time.
+- **Data memory is smaller than its address range.** `0x0000_0000`-`0x0000_FFFF` is decoded as local, but `data_memory` holds 4097 words (16 KB) by default. Stores above that are dropped and loads read `x` in simulation; raise `MEM_SIZE` if you need more.
+- **`0x1c0` is reserved.** A CPU store there goes to the `TOHOST` test hook, not to memory, and any nonzero value ends the simulation.
+- **No traps.** Unsupported instructions are not detected. In particular the `M` extension encodings decode as base ALU operations, so build software with `-march=rv32i`.
 
 ## License
 

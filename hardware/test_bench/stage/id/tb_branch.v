@@ -70,7 +70,7 @@ module rb_branch;
     // --------------------------------------------------------
     initial begin
         $dumpfile("rb_branch.vcd");
-        $dumpvars(0, rb_branch);
+        $dumpvars(1, branch, pc, imm, rd1, rd2, funct3, branch_taken, target);
     end
 
     // --------------------------------------------------------
@@ -192,7 +192,7 @@ module rb_branch;
         // Summary
         // ------------------------------------------------
         $display("========================================");
-        $display(" Results: %0d PASSED  |  %0d FAILED", pass_cnt, fail_cnt);
+        $display(" Results: PASS: %0d  |  FAIL: %0d", pass_cnt, fail_cnt);
         $display("========================================");
 
         $finish;

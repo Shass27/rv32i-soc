@@ -123,7 +123,7 @@ localparam FINISH          = 4'd14;
          
             // Wishbone access
             
-            if (i_wb_cyc && i_wb_stb) begin
+            if (i_wb_cyc && i_wb_stb && !o_wb_ack) begin   // one ACK per access
 
                 o_wb_ack <= 1'b1;
 

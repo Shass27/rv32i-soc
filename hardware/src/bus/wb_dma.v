@@ -2,6 +2,7 @@
 // Slave port: CPU programs the registers below (combinational ACK, like wb_mac_accel)
 // Master port: internal wb_master for addresses >= 0x0001_0000 (bus side)
 // Local port: data_memory port B for addresses < 0x0001_0000 (1 cycle, off-bus)
+// Matrix port: DST inside the matrix window writes matrix_mem directly (1 cycle, write-only)
 //
 //   offset  name    contents
 //   0x00    SRC     source byte address      (live: +4 per word)
@@ -12,9 +13,12 @@
 //
 // addr[1:0] is ignored (word-only, like the rest of the bus). SRC/DST/LEN/CTRL writes are
 // ignored while BUSY, so a DMA whose DST is its own register page cannot corrupt itself.
-// Cycles per word: local->bus 4, bus->local 4, local->local 2, bus->bus 6.
+// Cycles per word: local->bus 4, bus->local 4, local->local 2, local->matrix 2, bus->bus 6.
 
-module wb_dma (
+module wb_dma #(
+    parameter [31:0] MAT_BASE     = 32'h4000_0000,
+    parameter        MAT_WIN_BITS = 13             // window size = 2**MAT_WIN_BITS bytes
+)(
     input  wire        i_clk,
     input  wire        i_rst,
 
@@ -43,6 +47,7 @@ module wb_dma (
     output wire [31:0] o_b_addr,
     output wire [31:0] o_b_wdat,
     input  wire [31:0] i_b_rdat,
+    output wire        o_mat_we,   // matrix_mem write, shares o_b_addr / o_b_wdat
 
     output wire        o_busy      // CPU halt + bus mux select (dma_busy in cpu_top_wb)
 );
@@ -69,7 +74,9 @@ module wb_dma (
 
     // same local/bus split as the CPU's io_sel
     wire src_local = (src[31:16] == 16'h0000);
-    wire dst_local = (dst[31:16] == 16'h0000);
+    wire dst_ram   = (dst[31:16] == 16'h0000);
+    wire dst_mat   = (dst[31:MAT_WIN_BITS] == MAT_BASE[31:MAT_WIN_BITS]);
+    wire dst_local = dst_ram | dst_mat;
 
     // ---------------------------------------------------------------- master (reused wb_master)
     wire [31:0] m_rdat;
@@ -102,7 +109,8 @@ module wb_dma (
     // ---------------------------------------------------------------- local port B
     assign o_b_addr = (state == WR) ? dst : src;
     assign o_b_wdat = data_reg;
-    assign o_b_we   = (state == WR) & dst_local;
+    assign o_b_we   = (state == WR) & dst_ram;
+    assign o_mat_we = (state == WR) & dst_mat;
 
     // ---------------------------------------------------------------- slave decode
     wire       s_write = i_s_cyc & i_s_stb & i_s_we;

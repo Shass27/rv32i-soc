@@ -85,8 +85,10 @@ module cpu_top_wb #(
     wire        b_we;
     wire [31:0] b_addr, b_wdat, b_rdat;
 
-    // DMA has priority; SORT runs when DMA is idle
-    wire sort_mem_grant = ~dma_busy;
+    // DMA has priority; SORT also yields to CPU stores, which own the single write port
+    wire        ram_we;
+    wire        dma_mat_we;
+    wire sort_mem_grant = ~dma_busy & ~ram_we;
 
     assign b_we   = dma_busy ? dma_b_we   : sort_b_we;
     assign b_addr = dma_busy ? dma_b_addr : sort_b_addr;
@@ -228,11 +230,12 @@ module cpu_top_wb #(
     // so a frozen store executes once, after the DMA releases it.
     wire        mat_we  = MemWrite & mat_sel & (funct3 == 3'b010) & ~dma_busy;
     wire        io_sel  = (MemRead | MemWrite) & (ALU_result[31:16] != 16'h0000) & ~mat_sel;
+    assign      ram_we  = MemWrite & ~io_sel & ~mat_sel & ~dma_busy;   // a frozen SW must not collide with DMA port B
 
     data_memory u_mem (
         .clk       (clk),
         .MemRead   (MemRead  & ~io_sel & ~mat_sel),
-        .MemWrite  (MemWrite & ~io_sel & ~mat_sel & ~dma_busy),   // a frozen SW must not collide with DMA port B
+        .MemWrite  (ram_we),
         .mem_addr  (ALU_result),
         .rs2_data  (rs2_data),
         .funct3    (funct3),
@@ -244,7 +247,7 @@ module cpu_top_wb #(
         .o_b_rdat  (b_rdat)
     );
 
-    // Matrix scratch memory: CPU writes via mat_we, accelerator reads a 256-bit tile per cycle
+    // Matrix scratch memory: written by the CPU (mat_we) or the DMA, accelerator reads a 256-bit tile per cycle
     wire [255:0] mat_tile;
     wire [31:0]  mat_tile_addr;
 
@@ -253,9 +256,9 @@ module cpu_top_wb #(
         .MEM_LAT (MAT_MEM_LAT)
     ) u_matmem (
         .clk       (clk),
-        .we        (mat_we),
-        .waddr     (ALU_result),
-        .wdata     (rs2_data),
+        .we        (mat_we | dma_mat_we),
+        .waddr     (dma_busy ? dma_b_addr : ALU_result),
+        .wdata     (dma_busy ? dma_b_wdat : rs2_data),
         .tile_addr (mat_tile_addr),
         .tile      (mat_tile)
     );
@@ -301,7 +304,10 @@ wire        search_ack, search_err;
     // done pulse always releases, so the START store advances even though dma_busy rose on the same edge
     assign stall  = ~wb_done & (io_sel | dma_busy);
 
-    wb_dma u_dma (
+    wb_dma #(
+        .MAT_BASE     (MAT_BASE),
+        .MAT_WIN_BITS (MAT_WIN_BITS)
+    ) u_dma (
         .i_clk    (clk),       .i_rst    (reset),
         .i_s_cyc  (dma_s_cyc), .i_s_stb  (dma_s_stb),
         .i_s_we   (m_we),      .i_s_adr  (m_adr),      // WE/ADR/DAT are broadcast
@@ -313,6 +319,7 @@ wire        search_ack, search_err;
         .i_m_ack  (dma_ack),   .i_m_err  (dma_err),
         .o_b_we   (dma_b_we),   .o_b_addr (dma_b_addr),
         .o_b_wdat (dma_b_wdat), .i_b_rdat (b_rdat),
+        .o_mat_we (dma_mat_we),
         .o_busy   (dma_busy)
     );
 

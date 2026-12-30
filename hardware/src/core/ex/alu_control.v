@@ -96,6 +96,7 @@ localparam SRA = 4'b0111;
 localparam SLT = 4'b1000;
 localparam SLTU =4'b1001;
 localparam AUIPC_OP = 4'b1010;
+localparam MUL = 4'b1011; // MULH, MULHSU, MULHU follow in funct3 order
 always @(*) 
 begin
     case(ALUOp)
@@ -166,6 +167,10 @@ ALU_DECODE: begin
         end
 
     endcase
+
+    // Zmmul override; DIV/REM (funct3[2]=1) keep the base decode
+    if ((opcode == R_TYPE) && (funct7 == 7'b0000001) && !funct3[2])
+        ALUControl = MUL + funct3[1:0];
 
 end
 

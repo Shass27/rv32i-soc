@@ -30,6 +30,10 @@ module alu_tb;
     localparam SLT      = 4'b1000;
     localparam SLTU     = 4'b1001;
     localparam AUIPC_OP = 4'b1010;
+    localparam MUL      = 4'b1011;
+    localparam MULH     = 4'b1100;
+    localparam MULHSU   = 4'b1101;
+    localparam MULHU    = 4'b1110;
 
     integer pass_count;
     integer fail_count;
@@ -316,6 +320,40 @@ module alu_tb;
             32'd0,
             "SLTIU unsigned"
         );
+
+
+        // =====================================================
+        // ZMMUL: sign corner cases
+        // =====================================================
+
+        test_alu(32'h80000000, 32'h80000000, MUL, 32'h00000000, "MUL");
+        test_alu(32'h80000000, 32'h80000000, MULH, 32'h40000000, "MULH");
+        test_alu(32'h80000000, 32'h80000000, MULHSU, 32'hC0000000, "MULHSU");
+        test_alu(32'h80000000, 32'h80000000, MULHU, 32'h40000000, "MULHU");
+        test_alu(32'h80000000, 32'hFFFFFFFF, MUL, 32'h80000000, "MUL");
+        test_alu(32'h80000000, 32'hFFFFFFFF, MULH, 32'h00000000, "MULH");
+        test_alu(32'h80000000, 32'hFFFFFFFF, MULHSU, 32'h80000000, "MULHSU");
+        test_alu(32'h80000000, 32'hFFFFFFFF, MULHU, 32'h7FFFFFFF, "MULHU");
+        test_alu(32'hFFFFFFFF, 32'h80000000, MUL, 32'h80000000, "MUL");
+        test_alu(32'hFFFFFFFF, 32'h80000000, MULH, 32'h00000000, "MULH");
+        test_alu(32'hFFFFFFFF, 32'h80000000, MULHSU, 32'hFFFFFFFF, "MULHSU");
+        test_alu(32'hFFFFFFFF, 32'h80000000, MULHU, 32'h7FFFFFFF, "MULHU");
+        test_alu(32'hFFFFFFFF, 32'hFFFFFFFF, MUL, 32'h00000001, "MUL");
+        test_alu(32'hFFFFFFFF, 32'hFFFFFFFF, MULH, 32'h00000000, "MULH");
+        test_alu(32'hFFFFFFFF, 32'hFFFFFFFF, MULHSU, 32'hFFFFFFFF, "MULHSU");
+        test_alu(32'hFFFFFFFF, 32'hFFFFFFFF, MULHU, 32'hFFFFFFFE, "MULHU");
+        test_alu(32'h80000000, 32'h00000000, MUL, 32'h00000000, "MUL");
+        test_alu(32'h80000000, 32'h00000000, MULH, 32'h00000000, "MULH");
+        test_alu(32'h80000000, 32'h00000000, MULHSU, 32'h00000000, "MULHSU");
+        test_alu(32'h80000000, 32'h00000000, MULHU, 32'h00000000, "MULHU");
+        test_alu(32'h00000000, 32'hFFFFFFFF, MUL, 32'h00000000, "MUL");
+        test_alu(32'h00000000, 32'hFFFFFFFF, MULH, 32'h00000000, "MULH");
+        test_alu(32'h00000000, 32'hFFFFFFFF, MULHSU, 32'h00000000, "MULHSU");
+        test_alu(32'h00000000, 32'hFFFFFFFF, MULHU, 32'h00000000, "MULHU");
+        test_alu(32'h12345678, 32'h9ABCDEF0, MUL, 32'h242D2080, "MUL");
+        test_alu(32'h12345678, 32'h9ABCDEF0, MULH, 32'hF8CC93D6, "MULH");
+        test_alu(32'h12345678, 32'h9ABCDEF0, MULHSU, 32'h0B00EA4E, "MULHSU");
+        test_alu(32'h12345678, 32'h9ABCDEF0, MULHU, 32'h0B00EA4E, "MULHU");
 
 
         // =====================================================

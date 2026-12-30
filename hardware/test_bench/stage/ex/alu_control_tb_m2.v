@@ -57,6 +57,10 @@ module alu_control_tb;
     localparam SRA  = 4'b0111;
     localparam SLT  = 4'b1000;
     localparam SLTU = 4'b1001;
+    localparam MUL    = 4'b1011;
+    localparam MULH   = 4'b1100;
+    localparam MULHSU = 4'b1101;
+    localparam MULHU  = 4'b1110;
 
 
     integer pass_count;
@@ -652,6 +656,17 @@ module alu_control_tb;
             5'd5,
             "SLTIU"
         );
+
+
+        // Zmmul decode; DIV/REM still fall through to the base op
+        check_instruction(make_r(7'b0000001, 5'd7, 5'd6, 3'b000, 5'd5), MUL, 5'd6, 5'd7, 5'd5, "MUL");
+        check_instruction(make_r(7'b0000001, 5'd7, 5'd6, 3'b001, 5'd5), MULH, 5'd6, 5'd7, 5'd5, "MULH");
+        check_instruction(make_r(7'b0000001, 5'd7, 5'd6, 3'b010, 5'd5), MULHSU, 5'd6, 5'd7, 5'd5, "MULHSU");
+        check_instruction(make_r(7'b0000001, 5'd7, 5'd6, 3'b011, 5'd5), MULHU, 5'd6, 5'd7, 5'd5, "MULHU");
+        check_instruction(make_r(7'b0000001, 5'd7, 5'd6, 3'b100, 5'd5), XOR, 5'd6, 5'd7, 5'd5, "DIV");
+        check_instruction(make_r(7'b0000001, 5'd7, 5'd6, 3'b101, 5'd5), SRL, 5'd6, 5'd7, 5'd5, "DIVU");
+        check_instruction(make_r(7'b0000001, 5'd7, 5'd6, 3'b110, 5'd5), OR, 5'd6, 5'd7, 5'd5, "REM");
+        check_instruction(make_r(7'b0000001, 5'd7, 5'd6, 3'b111, 5'd5), AND, 5'd6, 5'd7, 5'd5, "REMU");
 
 
         // =====================================================

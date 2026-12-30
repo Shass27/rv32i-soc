@@ -532,6 +532,7 @@ surfer cpu_top_wb.vcd
 
 - [`documentation/riscv-tests/VERIFICATION.md`](documentation/riscv-tests/VERIFICATION.md) — the report: scope, methodology, the 37-row result matrix, and six waveform walkthroughs.
 - [`documentation/riscv-tests/REPRODUCING.md`](documentation/riscv-tests/REPRODUCING.md) — how to rebuild and re-run any single official test (PowerShell and bash).
+- Random tests, no mismatches found: 104,200 RV32I + Zmmul programs (146 million instructions) compared with Spike, and 23,200 MAC, SORT, SEARCH and DMA programs (23 million result words) compared with Python. Run them with `benchmarks/fuzz/cpu.py` and `benchmarks/fuzz/soc.py`.
 
 ## Known issues
 

@@ -69,10 +69,23 @@ bus: $(BUILD_DIR)
 	done; \
 	echo "All bus testbenches passed."
 
+# Unit benches; top is the first module in the file, and printing neither PASS nor FAIL is a failure
+STAGE_TBS = $(wildcard $(TB_DIR)/stage/*/*.v)
+stage: $(BUILD_DIR)
+	@for tb in $(STAGE_TBS); do \
+		name=$$(basename $$tb .v); \
+		top=$$(awk '/^module/ {sub(/[^A-Za-z0-9_].*/, "", $$2); print $$2; exit}' $$tb); \
+		echo "== $$name"; \
+		$(IVERILOG) $(IFLAGS) -s $$top -o $(BUILD_DIR)/$$name.out $(SRC_DIR)/*/*.v $$tb || exit 1; \
+		$(VVP) $(BUILD_DIR)/$$name.out | tee $(BUILD_DIR)/$$name.log; \
+		grep -qE 'PASS|FAIL' $(BUILD_DIR)/$$name.log && $(call CHECK_LOG,$(BUILD_DIR)/$$name.log) || { echo "$$name FAILED"; exit 1; }; \
+	done; \
+	echo "All stage testbenches passed."
+
 # Clean build artifacts
 clean:
 	@echo "Cleaning up..."
 	rm -rf $(BUILD_DIR)
 	rm -f *.vcd
 
-.PHONY: all compile run sort bus clean
+.PHONY: all compile run sort bus stage clean

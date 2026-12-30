@@ -26,6 +26,34 @@ module reg_file_tb;
     // Clock generation
     always #5 clk = ~clk;
 
+    integer errors = 0;
+
+    // read both ports and compare
+    task check(input [8*16-1:0] label, input [4:0] r1, input [4:0] r2, input [31:0] e1, input [31:0] e2);
+        begin
+            ReadReg1 = r1;
+            ReadReg2 = r2;
+            #1;
+            if (ReadData1 !== e1 || ReadData2 !== e2) begin
+                $display("FAIL: %0s got %h %h, expected %h %h", label, ReadData1, ReadData2, e1, e2);
+                errors = errors + 1;
+            end else
+                $display("PASS: %0s", label);
+        end
+    endtask
+
+    // drive one write cycle between negedges
+    task write(input we, input [4:0] r, input [31:0] data);
+        begin
+            @(negedge clk);
+            RegWrite = we;
+            WriteReg = r;
+            WriteData = data;
+            @(negedge clk);
+            RegWrite = 0;
+        end
+    endtask
+
     initial begin
         clk = 0;
         reset = 1;
@@ -35,61 +63,28 @@ module reg_file_tb;
         WriteReg = 0;
         WriteData = 0;
 
-        // ---------------- Reset ----------------
-        @(posedge clk);      // Reset occurs here
+        @(negedge clk);
         reset = 0;
+        check("after reset", 5, 10, 32'h0, 32'h0);
 
-        ReadReg1 = 5;
-        ReadReg2 = 10;
-        #1;
-        $display("After Reset: x5=%h x10=%h", ReadData1, ReadData2);
+        write(1, 5, 32'h12345678);
+        check("write x5", 5, 0, 32'h12345678, 32'h0);
 
-        // --------------- Write x5 --------------
-        @(posedge clk);
-        RegWrite = 1;
-        WriteReg = 5;
-        WriteData = 32'h12345678;
+        write(1, 10, 32'hABCDEF01);
+        check("dual read", 5, 10, 32'h12345678, 32'hABCDEF01);
 
-        @(posedge clk);
-        RegWrite = 0;
+        write(1, 0, 32'hFFFFFFFF);
+        check("x0 stays 0", 0, 0, 32'h0, 32'h0);
 
-        ReadReg1 = 5;
-        #1;
-        $display("x5 = %h (Expected 12345678)", ReadData1);
+        write(0, 5, 32'hDEADBEEF);
+        check("RegWrite=0 holds", 5, 10, 32'h12345678, 32'hABCDEF01);
 
-        // -------------- Write x10 --------------
-        @(posedge clk);
-        RegWrite = 1;
-        WriteReg = 10;
-        WriteData = 32'hABCDEF01;
+        reset = 1;
+        @(negedge clk);
+        reset = 0;
+        check("reset clears", 5, 10, 32'h0, 32'h0);
 
-        @(posedge clk);
-        RegWrite = 0;
-
-        ReadReg1 = 10;
-        #1;
-        $display("x10 = %h (Expected ABCDEF01)", ReadData1);
-
-        // -------- Dual Read Test --------
-        ReadReg1 = 5;
-        ReadReg2 = 10;
-        #1;
-        $display("Dual Read: x5=%h x10=%h", ReadData1, ReadData2);
-
-        // -------- x0 Protection --------
-        @(posedge clk);
-        RegWrite = 1;
-        WriteReg = 0;
-        WriteData = 32'hFFFFFFFF;
-
-        @(posedge clk);
-        RegWrite = 0;
-
-        ReadReg1 = 0;
-        #1;
-        $display("x0 = %h (Expected 00000000)", ReadData1);
-
-        $display("Register File Test Completed.");
+        $display("FAIL: %0d", errors);
         $finish;
     end
 

@@ -8,7 +8,6 @@ module alu_tb;
     reg  [31:0] pc;
 
     wire [31:0] ALU_result;
-    wire        ALU_zero;
 
     // DUT
     alu_module uut (
@@ -16,8 +15,7 @@ module alu_tb;
         .B(B),
         .ALUControl(ALUControl),
         .pc(pc),
-        .ALU_result(ALU_result),
-        .ALU_zero(ALU_zero)
+        .ALU_result(ALU_result)
     );
 
     // ALUControl encoding
@@ -41,7 +39,6 @@ module alu_tb;
         input [31:0] test_B;
         input [3:0]  test_control;
         input [31:0] expected_result;
-        input        expected_zero;
         input [127:0] test_name;
 
         begin
@@ -51,11 +48,10 @@ module alu_tb;
 
             #10;
 
-            if ((ALU_result === expected_result) &&
-                (ALU_zero === expected_zero)) begin
+            if (ALU_result === expected_result) begin
 
-                $display("PASS: %s | A=%h B=%h Result=%h Zero=%b",
-                         test_name, A, B, ALU_result, ALU_zero);
+                $display("PASS: %s | A=%h B=%h Result=%h",
+                         test_name, A, B, ALU_result);
 
                 pass_count = pass_count + 1;
             end
@@ -64,11 +60,8 @@ module alu_tb;
                 $display("FAIL: %s | A=%h B=%h",
                          test_name, A, B);
 
-                $display("      Expected: Result=%h Zero=%b",
-                         expected_result, expected_zero);
-
-                $display("      Got:      Result=%h Zero=%b",
-                         ALU_result, ALU_zero);
+                $display("      Expected: Result=%h", expected_result);
+                $display("      Got:      Result=%h", ALU_result);
 
                 fail_count = fail_count + 1;
             end
@@ -104,7 +97,6 @@ module alu_tb;
             32'd5,
             ADD,
             32'd15,
-            1'b0,
             "ADD"
         );
 
@@ -118,7 +110,6 @@ module alu_tb;
             32'd5,
             SUB,
             32'd5,
-            1'b0,
             "SUB"
         );
 
@@ -128,7 +119,6 @@ module alu_tb;
             32'd10,
             SUB,
             32'd0,
-            1'b1,
             "SUB ZERO"
         );
 
@@ -142,7 +132,6 @@ module alu_tb;
             32'd7,
             ADD,
             32'd32,
-            1'b0,
             "ADDI (A + immediate)"
         );
 
@@ -160,7 +149,6 @@ module alu_tb;
             32'h0F0F0F0F,
             AND,
             32'h00000000,
-            1'b0,
             "AND"
         );
 
@@ -169,7 +157,6 @@ module alu_tb;
             32'h000000FF,
             AND,
             32'h00000078,
-            1'b0,
             "ANDI"
         );
 
@@ -183,7 +170,6 @@ module alu_tb;
             32'h0000000F,
             OR,
             32'hF000000F,
-            1'b0,
             "OR"
         );
 
@@ -192,7 +178,6 @@ module alu_tb;
             32'h00005678,
             OR,
             32'h12345678,
-            1'b0,
             "ORI"
         );
 
@@ -206,7 +191,6 @@ module alu_tb;
             32'h55555555,
             XOR,
             32'hFFFFFFFF,
-            1'b0,
             "XOR"
         );
 
@@ -215,7 +199,6 @@ module alu_tb;
             32'h0000FFFF,
             XOR,
             32'h1234A987,
-            1'b0,
             "XORI"
         );
 
@@ -229,7 +212,6 @@ module alu_tb;
             32'd2,
             SLL,
             32'd12,
-            1'b0,
             "SLL"
         );
 
@@ -238,7 +220,6 @@ module alu_tb;
             32'd3,
             SLL,
             32'd40,
-            1'b0,
             "SLLI"
         );
 
@@ -252,7 +233,6 @@ module alu_tb;
             32'd2,
             SRL,
             32'h00000020,
-            1'b0,
             "SRL"
         );
 
@@ -261,7 +241,6 @@ module alu_tb;
             32'd4,
             SRL,
             32'h08000000,
-            1'b0,
             "SRLI"
         );
 
@@ -275,7 +254,6 @@ module alu_tb;
             32'd2,
             SRA,
             32'd4,
-            1'b0,
             "SRA positive"
         );
 
@@ -284,7 +262,6 @@ module alu_tb;
             32'd2,
             SRA,
             32'hFFFFFFFC,
-            1'b0,
             "SRA negative"
         );
 
@@ -293,7 +270,6 @@ module alu_tb;
             32'd3,
             SRA,
             32'hFFFFFFFC,
-            1'b0,
             "SRAI negative"
         );
 
@@ -307,7 +283,6 @@ module alu_tb;
             32'd10,
             SLT,
             32'd1,
-            1'b0,
             "SLT"
         );
 
@@ -317,7 +292,6 @@ module alu_tb;
             32'd1,
             SLT,
             32'd1,
-            1'b0,
             "SLTI signed negative"
         );
 
@@ -331,7 +305,6 @@ module alu_tb;
             32'd10,
             SLTU,
             32'd1,
-            1'b0,
             "SLTU"
         );
 
@@ -341,7 +314,6 @@ module alu_tb;
             32'd1,
             SLTU,
             32'd0,
-            1'b0,
             "SLTIU unsigned"
         );
 
@@ -365,8 +337,7 @@ module alu_tb;
 
         #10;
 
-        if ((ALU_result === 32'h12346000) &&
-            (ALU_zero === 1'b0)) begin
+        if (ALU_result === 32'h12346000) begin
 
             $display("PASS: AUIPC | PC=%h B=%h Result=%h",
                      pc, B, ALU_result);
@@ -376,10 +347,8 @@ module alu_tb;
         else begin
 
             $display("FAIL: AUIPC");
-            $display("      Expected: Result=%h Zero=%b",
-                     32'h12346000, 1'b0);
-            $display("      Got:      Result=%h Zero=%b",
-                     ALU_result, ALU_zero);
+            $display("      Expected: Result=%h", 32'h12346000);
+            $display("      Got:      Result=%h", ALU_result);
 
             fail_count = fail_count + 1;
         end
@@ -393,8 +362,8 @@ module alu_tb;
         $display("==============================================");
         $display("                 ALU SUMMARY");
         $display("==============================================");
-        $display("PASS = %0d", pass_count);
-        $display("FAIL = %0d", fail_count);
+        $display("PASS: %0d", pass_count);
+        $display("FAIL: %0d", fail_count);
 
         if (fail_count == 0)
             $display("ALL ALU TESTS PASSED!");

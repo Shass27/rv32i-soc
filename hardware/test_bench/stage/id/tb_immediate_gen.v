@@ -37,7 +37,7 @@ module tb_immediate_gen;
             instruction = instr;
             #10;
             if (imm !== expected_imm)
-                $error("%s: got imm=%h, want %h", label, imm, expected_imm);
+                $display("FAIL: %s: got imm=%h, want %h", label, imm, expected_imm);
             else
                 $display("PASS: %s", label);
         end
@@ -45,7 +45,7 @@ module tb_immediate_gen;
 
     initial begin
         $dumpfile("tb_immediate_gen.vcd");
-        $dumpvars(0, tb_immediate_gen);
+        $dumpvars(1, instruction, imm);
 
         check(INST_ADDI,    32'h0000_0005, "ADDI   +5    ");
         check(INST_SLTI,    32'hffff_ffff, "SLTI   -1    ");

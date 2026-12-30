@@ -165,7 +165,9 @@ module alu_control_tb;
             if ((ALUControl === expected_control) &&
                 (rs1 === expected_rs1) &&
                 (rs2 === expected_rs2) &&
-                (rd === expected_rd)) begin
+                (rd === expected_rd) &&
+                (funct3 === instruction[14:12]) &&
+                (funct7 === ((instruction[6:0] == R_TYPE) ? instruction[31:25] : 7'd0))) begin
 
                 $display(
                     "PASS: %-8s | ALUControl=%b rs1=%0d rs2=%0d rd=%0d",
@@ -205,6 +207,37 @@ module alu_control_tb;
                 fail_count = fail_count + 1;
             end
 
+        end
+    endtask
+
+
+    // Full decode check for non-ALU-type opcodes
+    task check_decode;
+        input [31:0] instruction;
+        input [1:0]  aluop_in;
+        input [3:0]  expected_control;
+        input [4:0]  expected_rs1;
+        input [4:0]  expected_rs2;
+        input [4:0]  expected_rd;
+        input [2:0]  expected_funct3;
+        input [127:0] instruction_name;
+
+        begin
+            instr = instruction;
+            ALUOp = aluop_in;
+
+            #10;
+
+            if ({ALUControl, rs1, rs2, rd, funct3, funct7} ===
+                {expected_control, expected_rs1, expected_rs2, expected_rd, expected_funct3, 7'd0}) begin
+                $display("PASS: %-8s", instruction_name);
+                pass_count = pass_count + 1;
+            end
+            else begin
+                $display("FAIL: %-8s ALUControl=%b rs1=%0d rs2=%0d rd=%0d funct3=%b funct7=%b",
+                         instruction_name, ALUControl, rs1, rs2, rd, funct3, funct7);
+                fail_count = fail_count + 1;
+            end
         end
     endtask
 
@@ -676,6 +709,13 @@ module alu_control_tb;
         end
 
 
+        // LW x5,8(x1) / SW x2,8(x1) / BEQ x1,x2 / JAL x1
+        check_decode(32'b000000001000_00001_010_00101_0000011, ALU_ADD, ADD, 5'd1, 5'd0, 5'd5, 3'b010, "LW");
+        check_decode(32'b0000000_00010_00001_010_01000_0100011, ALU_ADD, ADD, 5'd1, 5'd2, 5'd0, 3'b010, "SW");
+        check_decode(32'b0000000_00010_00001_000_00000_1100011, ALU_SUB, SUB, 5'd1, 5'd2, 5'd0, 3'b000, "BEQ");
+        check_decode(32'b00000000000100000000_00001_1101111, ALU_JAL, ADD, 5'd0, 5'd0, 5'd1, 3'b000, "JAL");
+
+
         // =====================================================
         // SUMMARY
         // =====================================================
@@ -684,8 +724,8 @@ module alu_control_tb;
         $display("======================================================");
         $display("                  TEST SUMMARY");
         $display("======================================================");
-        $display("PASS = %0d", pass_count);
-        $display("FAIL = %0d", fail_count);
+        $display("PASS: %0d", pass_count);
+        $display("FAIL: %0d", fail_count);
 
         if (fail_count == 0)
             $display("ALL ALU CONTROL TESTS PASSED!");

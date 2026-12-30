@@ -29,6 +29,8 @@ module tb_control_unit;
         .ALUOp    (ALUOp)
     );
 
+    integer errors = 0, prev;
+
     task check;
         input [31:0] op_instr;
         input        exp_RegWrite, exp_ALUSrc, exp_ALUSrcA, exp_MemRead;
@@ -36,27 +38,28 @@ module tb_control_unit;
         input [1:0]  exp_ALUOp;
         input [63:0] label;
         begin
+            prev  = errors;
             instr = op_instr;
             #10;
 
-            if (RegWrite !== exp_RegWrite) $error("%s: RegWrite got %b, want %b", label, RegWrite, exp_RegWrite);
-            if (ALUSrc   !== exp_ALUSrc)   $error("%s: ALUSrc   got %b, want %b", label, ALUSrc,   exp_ALUSrc);
-            if (ALUSrcA  !== exp_ALUSrcA)  $error("%s: ALUSrcA  got %b, want %b", label, ALUSrcA,  exp_ALUSrcA);
-            if (MemRead  !== exp_MemRead)  $error("%s: MemRead  got %b, want %b", label, MemRead,  exp_MemRead);
-            if (MemWrite !== exp_MemWrite) $error("%s: MemWrite got %b, want %b", label, MemWrite, exp_MemWrite);
-            if (MemToReg !== exp_MemToReg) $error("%s: MemToReg got %b, want %b", label, MemToReg, exp_MemToReg);
-            if (branch   !== exp_branch)   $error("%s: branch   got %b, want %b", label, branch,   exp_branch);
-            if (jump1    !== exp_jump1)    $error("%s: jump1    got %b, want %b", label, jump1,    exp_jump1);
-            if (jump2    !== exp_jump2)    $error("%s: jump2    got %b, want %b", label, jump2,    exp_jump2);
-            if (ALUOp    !== exp_ALUOp)    $error("%s: ALUOp    got %b, want %b", label, ALUOp,    exp_ALUOp);
+            if (RegWrite !== exp_RegWrite) begin $display("FAIL: %s: RegWrite got %b, want %b", label, RegWrite, exp_RegWrite); errors = errors + 1; end
+            if (ALUSrc   !== exp_ALUSrc)   begin $display("FAIL: %s: ALUSrc   got %b, want %b", label, ALUSrc,   exp_ALUSrc); errors = errors + 1; end
+            if (ALUSrcA  !== exp_ALUSrcA)  begin $display("FAIL: %s: ALUSrcA  got %b, want %b", label, ALUSrcA,  exp_ALUSrcA); errors = errors + 1; end
+            if (MemRead  !== exp_MemRead)  begin $display("FAIL: %s: MemRead  got %b, want %b", label, MemRead,  exp_MemRead); errors = errors + 1; end
+            if (MemWrite !== exp_MemWrite) begin $display("FAIL: %s: MemWrite got %b, want %b", label, MemWrite, exp_MemWrite); errors = errors + 1; end
+            if (MemToReg !== exp_MemToReg) begin $display("FAIL: %s: MemToReg got %b, want %b", label, MemToReg, exp_MemToReg); errors = errors + 1; end
+            if (branch   !== exp_branch)   begin $display("FAIL: %s: branch   got %b, want %b", label, branch,   exp_branch); errors = errors + 1; end
+            if (jump1    !== exp_jump1)    begin $display("FAIL: %s: jump1    got %b, want %b", label, jump1,    exp_jump1); errors = errors + 1; end
+            if (jump2    !== exp_jump2)    begin $display("FAIL: %s: jump2    got %b, want %b", label, jump2,    exp_jump2); errors = errors + 1; end
+            if (ALUOp    !== exp_ALUOp)    begin $display("FAIL: %s: ALUOp    got %b, want %b", label, ALUOp,    exp_ALUOp); errors = errors + 1; end
 
-            $display("PASS: %s", label);
+            if (errors == prev) $display("PASS: %s", label);
         end
     endtask
 
     initial begin
         $dumpfile("tb_control_unit.vcd");
-        $dumpvars(0, tb_control_unit);
+        $dumpvars(1, instr, RegWrite, ALUSrc, ALUSrcA, MemRead, MemWrite, MemToReg, branch, jump1, jump2, ALUOp);
 
         check({25'd0, 7'b0110011}, 1, 0, 0, 0, 0, 0, 0, 0, 0, 2'b10, "R-type");
         check({25'd0, 7'b0010011}, 1, 1, 0, 0, 0, 0, 0, 0, 0, 2'b10, "ADDI   ");

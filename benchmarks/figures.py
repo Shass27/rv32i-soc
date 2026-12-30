@@ -9,6 +9,7 @@ import matplotlib.pyplot as plt
 RES = Path(__file__).resolve().parent / "results"
 FIG = RES / "figures"
 INK, MUTED, GRID = "#191919", "#666666", "#e4e4e4"
+CLEAR = dict(fc="white", ec="none", pad=1)      # keeps gridlines out of labels
 BLUE, ORANGE, AQUA, YELLOW, MAGENTA = "#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac"
 VAR = ["cpu", "acc", "acc_unroll", "acc_dma"]
 VNAME = {"cpu": "CPU only", "acc": "Accelerators, plain copy", "acc_unroll": "Accelerators, unrolled copy", "acc_dma": "Accelerators + DMA"}
@@ -22,7 +23,9 @@ def load():
     d = defaultdict(list)
     for name in ("results", "old_mac", "fastmul"):
         for r in csv.DictReader(open(RES / f"{name}.csv")):
-            d[r["app"], r["case"], r["phase"], "fastmul" if name == "fastmul" else r["isa"], r["variant"]].append(
+            app = f"llm_prompt{r['seed']}" if r["app"] == "llm" and r["seed"] != "0" else r["app"]
+            if app == "robot" and int(r["seed"]) > 4: app = "robot_more"   # only run with multiply, kept apart so medians compare the same states
+            d[app, r["case"], r["phase"], "fastmul" if name == "fastmul" else r["isa"], r["variant"]].append(
                 {k: int(r[k]) for k in ("cycles", "bus_stall", "dma", "mac_busy")})
     return d
 
@@ -34,16 +37,16 @@ def med(app, case, phase, sw, v, f="cycles"):
     return statistics.median(r[f] for r in D[app, case, phase, sw, v])
 
 
-def llm(sw, v, f="cycles"):
+def llm(sw, v, f="cycles", which="llm", jobs=LLM_JOBS, prompt=PROMPT):
     """Pipeline part -> summed cycles of its jobs (weight swaps between jobs are not part of any job)"""
     out, n = defaultdict(int), 0
     for (app, case, phase, s, var), rows in D.items():
-        if (app, phase, s, var) != ("llm", "total", sw, v): continue
+        if (app, phase, s, var) != (which, "total", sw, v): continue
         stage, pos = re.match(r"(.+?)_L-?\d+_P(\d+)_", case).groups()
-        part = stage if stage in ("retrieval", "head") else "prefill" if int(pos) < PROMPT else "decode"
+        part = stage if stage in ("retrieval", "head") else "prefill" if int(pos) < prompt else "decode"
         out[part] += rows[0][f]; out["stage " + re.sub(r"\d$", "", stage) if stage[:3] == "cls" else "stage " + stage] += rows[0][f]
         n += 1
-    assert n == LLM_JOBS, (sw, v, n)
+    assert n == jobs, (sw, v, n)
     out["total"] = sum(out[p] for p in ("retrieval", "prefill", "decode", "head"))
     return out
 
@@ -95,7 +98,7 @@ def fig_breakdown():
             for part, c, lab in ((t - b - m, BLUE, "CPU instructions, copy loops included"), (b, ORANGE, "Waiting on the bus"), (m, AQUA, "DMA copying, CPU frozen")):
                 ax.barh(y, part / top * 100, left=left, height=.62, color=c, edgecolor="white", lw=1.5, label=lab if y == 0 else None); left += part / top * 100
             busy = workload(w, "zmmul", v, "mac_busy")
-            ax.text(left + 1, y, f"{t:,.0f} cycles, matrix unit busy {busy / t:.0%}", va="center", color=INK, fontsize=7.5)
+            ax.text(left + 1, y, f"{t:,.0f} cycles, matrix unit busy {busy / t:.0%}", va="center", color=INK, fontsize=7.5, bbox=CLEAR)
         ax.set_yticks(range(3), ["Plain copy", "Unrolled copy", "DMA"]); ax.invert_yaxis(); ax.set_xlim(0, 150); ax.set_xticks([0, 25, 50, 75, 100])
         style(ax, "x"); ax.tick_params(axis="y", labelcolor=INK); ax.set_title(title, loc="left", fontsize=9, color=INK)
     axes[-1].set_xlabel("Cycles relative to plain copy (%), CPU with multiply instructions", color=MUTED)
@@ -124,7 +127,7 @@ def fig_llm():
     for ax, part, n, title in zip(axes, ("prefill", "decode"), (PROMPT, DECODE_STEPS), ("Prefill, per prompt token", "Decode, per generated token")):
         y = [L["zmmul", v][part] / n / 1000 for v in VAR]
         ax.bar(range(4), y, width=.55, color=BLUE)
-        for x, val in enumerate(y): ax.text(x, val, f"{val:,.0f}k\n{y[0] / val:.1f}x", ha="center", va="bottom", fontsize=8, color=INK)
+        for x, val in enumerate(y): ax.text(x, val + 25, f"{val:,.0f}k\n{y[0] / val:.1f}x", ha="center", va="bottom", fontsize=8, color=INK, bbox=CLEAR)
         ax.set_xticks(range(4), ["CPU\nonly", "Plain\ncopy", "Unrolled\ncopy", "DMA"]); ax.margins(y=.22); style(ax, "y"); ax.set_title(title, loc="left", fontsize=9, color=INK)
     axes[0].set_ylabel("Thousand cycles per token", color=MUTED)
     save(fig, "llm_prefill_decode")
@@ -132,7 +135,7 @@ def fig_llm():
 
 def table(title, note, first, rows):
     """rows: (label, function of (software, variant) -> cycles)"""
-    cols = [("rv32i", v) for v in VAR] + [("fastmul", "cpu")] + [("zmmul", v) for v in VAR]
+    cols = [("rv32i", v) for v in VAR] + [("fastmul", "cpu"), ("fastmul", "acc_dma")] + [("zmmul", v) for v in VAR]
     head = [f"{ {'rv32i': 'RV32I', 'fastmul': 'Fast mul', 'zmmul': 'Zmmul'}[s]} {v.replace('acc_', '')}" for s, v in cols]
     out = [f"## {title}", "", note, "", f"| {first} | " + " | ".join(head) + " |", "|---|" + "--:|" * len(cols)]
     for lab, f in rows:

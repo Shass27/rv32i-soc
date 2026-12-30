@@ -10,6 +10,7 @@ A single-cycle RISC-V RV32I core in Verilog, extended into a small SoC: a Wishbo
 - [Wishbone Bus](#wishbone-bus)
 - [Accelerators and Analysis](#accelerators-and-analysis)
 - [DMA Controller](#dma-controller)
+- [Benchmarks](#benchmarks)
 - [Setup](#setup)
 - [Compile & Run](#compile--run)
 - [Verification](#verification)
@@ -24,6 +25,7 @@ rv32i-soc/
 ├── LICENSE
 ├── Makefile                           # make run / soc / bus / stage / compile / clean
 ├── build/                             # Generated simulation outputs (gitignored)
+├── benchmarks/                        # Measured workloads, ablations and random tests
 ├── documentation/
 │   ├── RV32I_Processor_Control_Signals.md
 │   ├── data_path.png
@@ -174,7 +176,7 @@ A bus store takes 3 core cycles (4 to `wb_sort`, whose `ACK` is registered); a l
 
 ## Accelerators and Analysis
 
-Three accelerators offload work from the CPU. Expand each for its register map, usage sequence and performance. Cycle totals marked *simulated* come from a testbench; those marked *derived* or *estimate* come from the RTL or hand calculation and were not measured.
+Three accelerators offload work from the CPU. Expand each for its register map, usage sequence and performance. Cycle totals marked *measured* or *simulated* come from simulation; those marked *derived* come from the RTL. The measured software comparisons come from [`benchmarks/`](#benchmarks).
 
 <details>
 <summary><b>MAC Accelerator (4x4 matrix multiply)</b></summary>
@@ -203,9 +205,9 @@ Registers are selected by `offset[3:2]` within `0x8000`-`0x800F`; other offsets 
 **Performance:** after `START` the slave spends one `BUSY` cycle clearing the accumulators, then `K + 6 + MEM_LAT + MULT_PIPE` run cycles (`K` tile fetches plus pipeline fill/drain through the skew registers and PEs), so `K + 7` busy cycles with the defaults. `tb_wb_mac_accel` checks the run-cycle count for every K it tries, for both `MEM_LAT`/`MULT_PIPE` = 0 and 1 (*simulated*, 72 tests each). The array does 16 MACs per cycle once full, independent of operand width; every bus access to the slave costs the CPU 3 cycles, and filling A and B costs at least `8K` store cycles on top (one `sw` each, address and data generation not counted).
 
 <details>
-<summary>Derived totals vs software estimate</summary>
+<summary>Measured totals vs software</summary>
 
-Accelerator cycles are **derived** from the formula above (compute only, window fill excluded); the checked part is the `K + 6` run count.
+The busy time of the array is **derived** from the formula above; the checked part is the `K + 6` run count.
 
 | K | Busy cycles (`K + 7`) | MACs done | Window fill (`8K` stores, min.) |
 |---|-----|-----|-----|
@@ -214,15 +216,17 @@ Accelerator cycles are **derived** from the formula above (compute only, window 
 | 64 | 71 | 1024 | 512 |
 | 256 | 263 | 4096 | 2048 |
 
-The software baseline is an **estimate**, not measured: RV32I has no `M` extension, so each multiply is a shift-add routine whose cost depends on data width, and a 4xK by Kx4 product needs `16K` multiply-accumulates.
+End to end, a 4xK by Kx4 product takes the following **measured** cycles (median of 5 data sets, window fill and result readback included):
 
-| Operand width | Software cycles/MAC (est.) | Software cycles for K = 64 (est.) | Speed-up vs accelerator compute (71 cycles) |
-|---|---|---|---|
-| Tiny, <= 4-bit | ~40 | ~41k | ~580x |
-| 16-bit operands, 32-bit result | ~106 | ~109k | ~1500x |
-| Full signed 32x32 -> 64 | ~339 | ~347k | ~4900x |
+| K | CPU, no multiply | CPU with Zmmul | MAC, plain copy | MAC, unrolled copy | MAC + DMA |
+|---|--:|--:|--:|--:|--:|
+| 4 | 9,914 | 592 | 368 | 317 | 308 |
+| 16 | 37,110 | 1,936 | 858 | 467 | 510 |
+| 64 | 141,948 | 7,318 | 2,830 | 1,380 | 1,329 |
+| 256 | 584,494 | 28,824 | 10,701 | 4,932 | 4,592 |
 
-Including the minimum window fill (512 stores) the K = 64 totals are ~583 cycles, so the real end-to-end gain is ~70x-600x; it is large because the array performs 16 multiplies per cycle against one shift-add multiply at a time.
+- The array is busy for only 263 of the 4,592 cycles at K = 256, the rest is mostly spent moving data into the window.
+- For a matrix times a single column only one of the four array columns is used, so with a plain copy it is about as fast as the CPU with Zmmul (6,753 vs 7,209 cycles at K = 256), and slower for small K.
 
 </details>
 
@@ -257,7 +261,7 @@ Registers are selected by `adr[5:2]`, so the page aliases every 64 bytes. Unlike
 **Performance:** a merge step takes 5 cycles while both runs have data (`MERGE → READ_LEFT → READ_RIGHT → WRITE_OUT → ADVANCE`) and 4 once one run is exhausted, so the sorter costs about 5.4 cycles per element per pass (`p = ⌈log2 N⌉` passes), independent of the value width. The CPU is free while it runs.
 
 <details>
-<summary>Measured totals vs software estimate</summary>
+<summary>Measured totals vs software</summary>
 
 Sorter totals are **simulated** (`START` write to `DONE`, `wb_sort` driven directly on the bus with a zero-wait memory, DMA idle, in a scratch bench not in the repo). The fit is `T ≈ 5.4·N·p`, bounded above by `5·N·p + N + 2p + 5` (+ `3N` copy-back when `p` is even).
 
@@ -268,15 +272,16 @@ Sorter totals are **simulated** (`START` write to `DONE`, `wb_sort` driven direc
 | 64 | 6 | 2114 | 1999 |
 | 256 | 8 | 10967 | 10259 |
 
-The software sort is an **estimate**, not measured: a merge loop on RV32I needs roughly 12-18 instructions per element per pass (two loads, compare, branch, store, pointer and bounds updates; 1 cycle each on this core).
+Against a bottom-up merge sort in C (`-O2`), register setup and polling included, the **measured** cycles are as follows (median of 5 random data sets):
 
-| Software merge loop | Software cycles/element-pass (est.) | Speed-up vs sorter (~5.4/elem-pass) |
-|---|---|---|
-| Tight, hand-scheduled | ~12 | ~2.2x |
-| Typical | ~15 | ~2.8x |
-| Compiler output, bounds checks | ~18 | ~3.3x |
+| N | CPU | SORT | Speed-up |
+|---|--:|--:|--:|
+| 8 | 496 | 155 | 3.2x |
+| 64 | 7,260 | 2,135 | 3.4x |
+| 256 | 37,241 | 10,991 | 3.4x |
+| 1024 | 182,728 | 54,054 | 3.4x |
 
-For N = 256 that is ~24.6k-36.9k software cycles against 10,967 for the sorter (the speed-up holds at ~2.0x-3.4x for all N above). The gain is modest because the sorter is a serial FSM on a single memory port, so its main benefit is freeing the CPU. Register setup (four bus stores) is not included.
+The gain is modest because the sorter is a serial FSM on a single memory port. But it is the same with or without multiply instructions, and nothing has to be copied as the sorter works in local memory.
 
 </details>
 
@@ -311,7 +316,7 @@ Register writes are ignored while busy. `START` clears `DONE`/`FOUND`/`ERROR`, s
 **Performance:** the engine does one compare per clock. A lower-bound search over `N` elements takes `floor(log2 N) + 1` loop iterations and then one finishing cycle (which does one more compare when the lower bound lies inside the array), so `COMPS` is at most `floor(log2 N) + 2` and the slave is busy about `floor(log2 N) + 2` cycles *(derived from the RTL)*. `tb_wb_search_integration` observes `COMPS = 4` for `N = 7`, `KEY = 12` (*simulated*).
 
 <details>
-<summary>Derived totals vs software estimate</summary>
+<summary>Measured totals vs software</summary>
 
 | N | Search cycles in the slave (derived) | Compares (max) |
 |---|-----|-----|
@@ -320,7 +325,16 @@ Register writes are ignored while busy. `START` clears `DONE`/`FOUND`/`ERROR`, s
 | 4096 | 14 | 14 |
 | 8192 | 15 | 15 |
 
-A software binary search is an **estimate**: roughly 8-12 instructions per iteration (load, compare, branch, pointer update), so ~`10 * (floor(log2 N) + 1)` cycles, e.g. ~90 for `N = 256`. The search itself is therefore ~9x faster, but the CPU still pays 3 cycles for each of the `LEN`, `KEY`, `CTRL`, `STATUS` and `RESULT` accesses (and `COMPS` if read), about 18 cycles of overhead, and loading the array through the bus costs 3 cycles per word. The accelerator pays off when the array is loaded once and searched many times; for a single search of a fresh array software wins.
+Against a binary search in C (`-O2`), the **measured** cycles are as follows (median of 5 data sets, about a quarter of the keys are misses):
+
+| N | 32 lookups, CPU | 32 lookups, SEARCH | Speed-up | Loading the table, plain copy | Loading, DMA | Lookups to repay loading (plain / DMA) |
+|---|--:|--:|--:|--:|--:|--:|
+| 8 | 1,459 | 782 | 1.9x | 68 | 57 | 3 / 3 |
+| 256 | 2,778 | 942 | 2.9x | 1,804 | 1,048 | 31 / 18 |
+| 1024 | 3,325 | 943 | 3.5x | 7,181 | 4,120 | 96 / 55 |
+| 4096 | 3,857 | 1,103 | 3.5x | 28,685 | 16,408 | 333 / 191 |
+
+Most of each lookup goes into the bus accesses for `KEY`, `CTRL`, `STATUS` and `RESULT`. The accelerator pays off when the array is loaded once and searched many times; for a single search of a fresh array software wins.
 
 </details>
 
@@ -364,6 +378,34 @@ Registers alias every 32 bytes across `0x2000_0000`-`0x2000_FFFF`. `addr[1:0]` i
 **Sequence:** write `SRC` → `DST` → `LEN` → `START` (optionally check `STATUS.ERR` afterwards).
 
 Refer to [Processor_Control_Signals](documentation/RV32I_Processor_Control_Signals.md) for what the signals in the dumped waveforms mean.
+
+## Benchmarks
+
+`benchmarks/` measures complete workloads in simulation: a control tick for a 6-joint robot arm (scan filter, waypoint lookup, forward kinematics, policy network) and an LLM pipeline (retrieval, the public stories260K model, a decision head). Every run is compared bit for bit with a Python reference before its cycles are kept.
+
+| Workload | CPU, no multiply | CPU, faster software multiply | CPU with Zmmul | Zmmul + accelerators | Zmmul + accelerators + DMA |
+|---|--:|--:|--:|--:|--:|
+| Robot control tick | 382,951 | 194,679 | 51,782 | 40,158 | 26,017 |
+| LLM pipeline, 14 prompt + 8 generated tokens | 683.4M | 242.6M | 39.3M | 19.4M | 11.0M |
+
+- The accelerators with DMA are 2.0x (robot) and 3.6x (LLM) faster than a CPU with Zmmul. Against a CPU without multiply instructions the same comparison gives 13.7x and 45.8x, but much of that comes from the slow multiply routine in libgcc, i.e. with a faster software routine it drops to 6.8x and 15.0x.
+- A hand-unrolled copy loop comes close to the DMA (30,309 vs 26,017 cycles for the robot tick), as both need about 2 cycles per word.
+- The LLM does not fit in 64 KB, so it runs as separate jobs with the weights swapped in between, and the swap time is not counted.
+- These are cycle counts only, nothing has been synthesised yet.
+
+All the numbers are in [`benchmarks/results/figures/tables.md`](benchmarks/results/figures/tables.md). To run them (needs `riscv64-unknown-elf-gcc`, Python 3.11 with NumPy, and Matplotlib for the figures):
+
+```bash
+cd benchmarks
+python llm/fetch.py            # downloads the stories260K weights
+python run.py --smoke          # smallest size of everything
+python run.py                  # full run, skips whatever is already in results/
+python ablation/old_mac.py     # old MAC vs the current one
+python ablation/fastmul.py     # faster software multiply
+python fuzz/cpu.py             # random programs against Spike
+python fuzz/soc.py             # random accelerator jobs
+python figures.py
+```
 
 ## Setup
 

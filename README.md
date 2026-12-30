@@ -494,7 +494,7 @@ surfer cpu_top_wb.vcd
 
 - **Data memory is smaller than its address range.** `0x0000_0000`-`0x0000_FFFF` is decoded as local, but `data_memory` holds 4097 words (16 KB) by default. Stores above that are dropped and loads read `x` in simulation; raise `MEM_SIZE` if you need more.
 - **`0x1c0` is reserved.** A CPU store there goes to the `TOHOST` test hook, not to memory, and any nonzero value ends the simulation.
-- **No traps.** Unsupported instructions are not detected. This branch supports Zmmul, but `DIV`/`DIVU`/`REM`/`REMU` are still not decoded (they execute as base ALU operations), so build software with `-march=rv32i_zmmul`.
+- **No traps.** Unsupported instructions are not detected. The core supports Zmmul, but `DIV`/`DIVU`/`REM`/`REMU` are still not decoded (they execute as base ALU operations), so build software with `-march=rv32i_zmmul`.
 
 ## License
 

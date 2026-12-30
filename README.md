@@ -389,6 +389,7 @@ Refer to [Processor_Control_Signals](documentation/RV32I_Processor_Control_Signa
 | LLM pipeline, 14 prompt + 8 generated tokens | 683.4M | 242.6M | 39.3M | 19.4M | 11.0M |
 
 - The accelerators with DMA are 2.0x (robot) and 3.6x (LLM) faster than a CPU with Zmmul. Against a CPU without multiply instructions the same comparison gives 13.7x and 45.8x, but much of that comes from the slow multiply routine in libgcc, i.e. with a faster software routine it drops to 6.8x and 15.0x.
+- Reading the prompt gains more (5.4x over the CPU with Zmmul) than generating (2.2x), as generating one token at a time fills only one of the four array columns. So with 40 generated tokens instead of 8 the whole run is 2.5x faster, not 3.6x.
 - A hand-unrolled copy loop comes close to the DMA (30,309 vs 26,017 cycles for the robot tick), as both need about 2 cycles per word.
 - The LLM does not fit in 64 KB, so it runs as separate jobs with the weights swapped in between, and the swap time is not counted.
 - These are cycle counts only, nothing has been synthesised yet.

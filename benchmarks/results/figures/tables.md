@@ -121,3 +121,31 @@ Same run, summed over layers and steps.
 | cls | 34,853,152 | 1,468,352 | 720,768 | 708,768 | 11,927,231 | 708,768 | 1,868,064 | 1,468,352 | 720,768 | 708,768 |
 | argmax | 32,824 | 32,824 | 32,824 | 32,824 | 32,824 | 32,824 | 32,824 | 32,824 | 32,824 | 32,824 |
 | head | 260,628 | 13,155 | 6,951 | 6,861 | 106,186 | 6,861 | 15,982 | 13,155 | 6,951 | 6,861 |
+
+## All LLM runs, CPU with multiply instructions
+
+Speedup is over the CPU only column.
+
+| Query | Prompt tokens | Part | CPU | plain copy | unrolled | DMA | DMA speedup |
+|---|--:|---|--:|--:|--:|--:|--:|
+| "The dog found a ball." | 14 | prefill | 24,856,921 | 7,515,061 | 4,751,050 | 4,584,086 | 5.42x |
+| "The dog found a ball." | 14 | decode | 14,371,222 | 11,827,562 | 6,631,855 | 6,392,813 | 2.25x |
+| "The dog found a ball." | 14 | total | 39,328,174 | 19,417,112 | 11,428,167 | 11,019,133 | 3.57x |
+| "Lily was sad." | 7 | prefill | 12,409,511 | 3,754,396 | 2,344,455 | 2,273,103 | 5.46x |
+| "Lily was sad." | 7 | decode | 14,080,381 | 11,508,441 | 6,407,854 | 6,130,132 | 2.30x |
+| "Lily was sad." | 7 | total | 26,587,705 | 15,335,613 | 8,795,538 | 8,444,716 | 3.15x |
+| "a car" | 14 | prefill | 24,856,870 | 7,515,010 | 4,750,999 | 4,584,035 | 5.42x |
+| "a car" | 14 | decode | 14,371,373 | 11,827,713 | 6,632,006 | 6,392,964 | 2.25x |
+| "a car" | 14 | total | 39,324,928 | 19,414,816 | 11,425,423 | 11,018,181 | 3.57x |
+| "The dog found a ball.", 40 tokens | 14 | prefill | 24,856,921 | 7,515,061 | 4,751,050 | 4,584,086 | 5.42x |
+| "The dog found a ball.", 40 tokens | 14 | decode | 83,773,677 | 69,965,172 | 40,605,153 | 38,973,719 | 2.15x |
+| "The dog found a ball.", 40 tokens | 14 | total | 108,730,629 | 77,554,722 | 45,401,465 | 43,600,039 | 2.49x |
+
+## Robot control tick, 20 arm states, CPU with multiply instructions
+
+| Variant | min | median | max |
+|---|--:|--:|--:|
+| CPU only | 51,659 | 51,896 | 52,001 |
+| Accelerators, plain copy | 40,122 | 40,178 | 40,212 |
+| Accelerators, unrolled copy | 30,273 | 30,329 | 30,363 |
+| Accelerators + DMA | 25,981 | 26,037 | 26,071 |

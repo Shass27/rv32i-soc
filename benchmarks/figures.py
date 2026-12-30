@@ -16,6 +16,8 @@ VNAME = {"cpu": "CPU only", "acc": "Accelerators, plain copy", "acc_unroll": "Ac
 SWNAME = {"rv32i": "RV32I, libgcc multiply", "fastmul": "RV32I, faster software multiply", "zmmul": "RV32I + multiply instructions"}
 MACS = {"N4": 16, "N1": 4}                     # multiply-adds per unit of K
 LLM_JOBS, PROMPT, DECODE_STEPS = 391, 14, 7    # the first of the 8 generated tokens comes out of the prefill
+# extra runs on the CPU with multiply: name -> (label, jobs)
+RUNS = {"llm": ('"The dog found a ball."', 391), "llm_prompt1": ('"Lily was sad."', 329), "llm_prompt2": ('"a car"', 391), "llm40": ('"The dog found a ball.", 40 tokens', 1575)}
 
 
 def load():
@@ -52,6 +54,24 @@ def llm(sw, v, f="cycles", which="llm", jobs=LLM_JOBS, prompt=PROMPT):
 
 
 L = {(s, v): llm(s, v) for s in SWNAME for v in VAR}
+
+
+def prompt_tokens(which):
+    """The last prompt group is the first step that computes logits"""
+    c = [k[1] for k in D if k[0] == which]
+    first = min(int(re.search(r"_P(\d+)_", x)[1]) for x in c if x.startswith("cls0"))
+    return first + int(re.search(rf"embed_L-1_P{first}_n(\d)", " ".join(c))[1])
+
+
+def decode_by_position(v):
+    """Position -> (all cycles, attention cycles) of each generated token in the long run"""
+    d, p0 = defaultdict(lambda: [0, 0]), prompt_tokens("llm40")
+    for (app, case, phase, s, var), rows in D.items():
+        if (app, phase, s, var) != ("llm40", "total", "zmmul", v) or case.startswith(("retrieval", "head")): continue
+        stage, pos = re.match(r"(.+?)_L-?\d+_P(\d+)_", case).groups()
+        if int(pos) >= p0:
+            d[int(pos)][0] += rows[0]["cycles"]; d[int(pos)][1] += rows[0]["cycles"] * (stage == "att")
+    return dict(sorted(d.items()))
 
 
 def workload(name, sw, v, f="cycles"):
@@ -133,6 +153,19 @@ def fig_llm():
     save(fig, "llm_prefill_decode")
 
 
+def fig_context():
+    """Decode cost as the context grows"""
+    fig, axes = plt.subplots(1, 2, figsize=(6.3, 2.5)); lines = (("cpu", BLUE), ("acc", ORANGE), ("acc_unroll", AQUA), ("acc_dma", YELLOW))
+    P = {v: decode_by_position(v) for v in VAR}
+    for v, c in lines:
+        axes[0].plot(P[v].keys(), [t / 1e6 for t, _ in P[v].values()], color=c, lw=2, label=VNAME[v])
+        axes[1].plot(P[v].keys(), [a / t * 100 for t, a in P[v].values()], color=c, lw=2)
+    for ax, t in zip(axes, ("Million cycles per generated token", "Share spent in attention (%)")):
+        style(ax, "y"); ax.set_ylim(0); ax.set_title(t, loc="left", fontsize=9, color=INK); ax.set_xlabel("Tokens already in context", color=MUTED)
+    fig.legend(*axes[0].get_legend_handles_labels(), loc="lower center", bbox_to_anchor=(.5, .98), ncol=4, frameon=False, fontsize=8, columnspacing=1, handlelength=1.4)
+    save(fig, "context")
+
+
 def table(title, note, first, rows):
     """rows: (label, function of (software, variant) -> cycles)"""
     cols = [("rv32i", v) for v in VAR] + [("fastmul", "cpu"), ("fastmul", "acc_dma")] + [("zmmul", v) for v in VAR]
@@ -158,11 +191,20 @@ def tables():
     t += table("RAG + LLM + decision, by part", f"One run, {PROMPT} prompt tokens and 8 generated. Weight swaps between jobs are not counted.", "Part", [(p, lambda s, v, p=p: L[s, v][p]) for p in parts])
     stages = [k for k in L["rv32i", "cpu"] if k.startswith("stage ")]
     t += table("RAG + LLM + decision, by stage", "Same run, summed over layers and steps.", "Stage", [(p[6:], lambda s, v, p=p: L[s, v][p]) for p in stages])
-    (FIG / "tables.md").write_text("\n".join(t))
+    t += ["## All LLM runs, CPU with multiply instructions", "", "Speedup is over the CPU only column.", "",
+          "| Query | Prompt tokens | Part | CPU | plain copy | unrolled | DMA | DMA speedup |", "|---|--:|---|--:|--:|--:|--:|--:|"]
+    for name, (label, jobs) in RUNS.items():
+        n = prompt_tokens(name); x = {v: llm("zmmul", v, which=name, jobs=jobs, prompt=n) for v in VAR}
+        t += [f"| {label} | {n} | {p} | " + " | ".join(f"{x[v][p]:,}" for v in VAR) + f" | {x['cpu'][p] / x['acc_dma'][p]:.2f}x |" for p in ("prefill", "decode", "total")]
+    t += ["", "## Robot control tick, 20 arm states, CPU with multiply instructions", "", "| Variant | min | median | max |", "|---|--:|--:|--:|"]
+    for v in VAR:
+        c = [r["cycles"] for a in ("robot", "robot_more") for r in D[a, "tick", "tick", "zmmul", v]]; assert len(c) == 20
+        t.append(f"| {VNAME[v]} | {min(c):,} | {statistics.median(c):,.0f} | {max(c):,} |")
+    (FIG / "tables.md").write_text("\n".join(t) + "\n")
 
 
 if __name__ == "__main__":
     FIG.mkdir(exist_ok=True)
     plt.rcParams.update({"font.family": "sans-serif", "font.sans-serif": ["Helvetica", "Arial", "DejaVu Sans"], "font.size": 8.5, "pdf.fonttype": 42})
-    fig_speedup(); fig_breakdown(); fig_mac(); fig_llm(); tables()
+    fig_speedup(); fig_breakdown(); fig_mac(); fig_llm(); fig_context(); tables()
     print("wrote", *sorted(p.name for p in FIG.iterdir()))

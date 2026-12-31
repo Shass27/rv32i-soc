@@ -183,13 +183,7 @@ Ports: master side `i_wb_cyc/stb/we/adr/dat_ms`, `o_wb_dat_sm`, `o_wb_ack`, `o_w
 | o_mem_tile_addr | out | 32 | Byte address of the tile to read, 32-byte aligned, driven from a register (`mat_tile_addr`). |
 | i_mem_tile | in | 256 | Tile from `matrix_mem` (`mat_tile`): words 0-3 = `A[0..3][k]`, words 4-7 = `B[k][0..3]`. |
 
-| Offset (from 0x1000_0000) | Name | Description |
-|---|---|---|
-| 0x0000 - 0x007C | C | 16 results `C[r][c]`, index `4r + c`; word `2*index` = low 32 bits, `2*index + 1` = high 32 bits. Read only, writes ignored. |
-| 0x8000 | DATA_BASE | Byte address of tile 0 (`{i_wb_dat[31:5], 5'b0}`); writable while idle. Set to `MAT_BASE`. |
-| 0x8004 | K | Inner dimension; values above `K_MAX` clamp to `K_MAX`. Writable while idle. |
-| 0x8008 | CTRL | `[0]` START, `[1]` CLEAR_RESULTS; accepted only while idle, reads 0. START is ignored if `K == 0`. Either bit moves the FSM to the clear state; CLEAR_RESULTS also clears DONE, START clears DONE. |
-| 0x800C | STATUS | `[0]` BUSY (`state != IDLE`), `[1]` DONE. Writing 1 to bit 1 clears DONE (allowed while busy). |
+Registers: see [HARDWARE.md](HARDWARE.md#matrix-unit).
 
 Register decode is `offset[15]` set and `offset[14:4] == 0` (so `0x8000`-`0x800F`), index = `offset[3:2]`; result decode is `offset[15]` clear and `offset[14:7] == 0`. Every other offset reads 0 and writes are ignored.
 
@@ -222,15 +216,7 @@ Binary-search (lower-bound) accelerator over a sorted array of signed words held
 | o_wb_dat | out | 32 | Combinational read data (`search_dat`). |
 | o_wb_ack, o_wb_err | out | 1 | `cyc & stb`, always 0. |
 
-| Offset (from 0x5000_0000) | Name | Description |
-|---|---|---|
-| 0x0000 - 0x7FFC | ARRAY | 8192 signed words (`array_mem`, index `adr[14:2]`). Read/write; writes are dropped while BUSY. |
-| 0x8000 | CTRL | `[0]` START, `[1]` CLEAR. START has priority. Accepted only while not BUSY; reads 0. |
-| 0x8004 | STATUS | Read only: `[0]` BUSY, `[1]` DONE, `[2]` FOUND, `[3]` ERROR. |
-| 0x8008 | LEN | Element count. Writable while not BUSY. |
-| 0x800C | KEY | Signed key. Writable while not BUSY. |
-| 0x8010 | RESULT | Read only: index of `KEY` if found, else `0xFFFF_FFFF`. Reset value `0xFFFF_FFFF`. |
-| 0x8014 | COMPS | Read only: comparisons used by the last search. |
+Registers: see [HARDWARE.md](HARDWARE.md#searcher).
 
 Register decode is `adr[15]` set and `adr[15:2]` against `0x2000`-`0x2005`; other register offsets read 0 and ignore writes. START clears DONE/FOUND/ERROR, sets `RESULT = 0xFFFF_FFFF` and `COMPS = 0`. CLEAR clears only DONE and ERROR (FOUND and RESULT keep their values). DONE is not write-1-to-clear.
 
@@ -264,17 +250,11 @@ Single-channel word-copy DMA (any address to any address). Instantiated as `u_dm
 | o_mat_we | out | 1 | Matrix-window write enable (`dma_mat_we`), high in `WR` when `DST` is inside the window; address and data are `o_b_addr` / `o_b_wdat`. |
 | o_busy | out | 1 | `state != IDLE`; becomes `dma_busy`. |
 
-| Offset (from 0x2000_0000) | Name | Description |
-|---|---|---|
-| 0x00 | SRC | Source byte address; live counter (+4 per word). |
-| 0x04 | DST | Destination byte address; live counter (+4 per word). |
-| 0x08 | LEN | Words left; live counter (-1 per word, 0 after a full copy). |
-| 0x0C | CTRL | `[0]` START, self-clearing, reads 0. Ignored while BUSY or if `LEN == 0`; clears DONE and ERR. |
-| 0x10 | STATUS | `[0]` BUSY (RO), `[1]` DONE, `[2]` ERR (both sticky, write 1 to clear). |
+Registers: see [HARDWARE.md](HARDWARE.md#dma).
 
 SRC/DST/LEN/CTRL writes are ignored while BUSY. Register page is aliased every 32 bytes (index = `offset[4:2]`); indices 5-7 read 0. `addr[1:0]` is ignored (word-only).
 
-FSM: IDLE -> RD -> WR -> (RD \| IDLE). Each side is local (port B, 1 cycle) if `addr[31:16] == 0`, else a bus access through `u_master`. A bus ERR in RD or WR goes to IDLE with DONE = 1 and ERR = 1; SRC/DST/LEN do not advance. Header-comment estimate, cycles per word: local->local 2, local->bus / bus->local 4, bus->bus 6.
+FSM: IDLE -> RD -> WR -> (RD \| IDLE). Each side is local (port B, 1 cycle) if `addr[31:16] == 0`, a destination in the matrix window is written directly (1 cycle), and anything else is a bus access through `u_master`. A bus ERR in RD or WR goes to IDLE with DONE = 1 and ERR = 1; SRC/DST/LEN do not advance.
 
 ## wb_sort
 
@@ -294,13 +274,7 @@ Merge-sort accelerator (bottom-up, ascending, unsigned compare `left <= right`) 
 | o_mem_wdata | out | 32 | Port-B write data (`sort_b_wdat`). |
 | i_mem_rdata | in | 32 | Port-B read data (`sort_b_rdat = b_rdat`). |
 
-| Offset (from 0x3000_0000) | Name | Description |
-|---|---|---|
-| 0x00 | SRC | Source byte address. Read/write. |
-| 0x04 | DST | Destination byte address. Read/write. |
-| 0x08 | LEN | Element count (words). Read/write. |
-| 0x0C | CTRL | Write `[0]` = 1 sets the one-cycle `start` pulse. A read returns `{31'b0, start}`, which is normally 0 (the pulse is already gone when the read is sampled). |
-| 0x10 | STATUS | Read only: `[0]` BUSY, `[1]` DONE. Writes are ignored, so DONE is **not** write-1-to-clear; it clears only when the next START is accepted. |
+Registers: see [HARDWARE.md](HARDWARE.md#sorter).
 
 Register decode is `adr[5:2]`, so the page aliases every 64 bytes; indices 5-15 read 0 and writes to them are ignored. `adr[1:0]` is ignored.
 
@@ -308,9 +282,9 @@ FSM (4-bit `state`): IDLE, INIT, PREPARE, MERGE, READ_LEFT, READ_RIGHT, READ_SIN
 
 Grant gating: only IDLE, INIT, PREPARE, ADVANCE, PASS_DONE and FINISH advance without the grant; every state that touches port B (MERGE, READ_*, WRITE_OUT, COPY_*) advances only while `i_mem_grant = 1`, so a running sort freezes while the DMA owns port B and resumes afterwards. `o_mem_we` is cleared on the first granted edge, so a write lasts one granted cycle.
 
-Caveats (from the RTL, not simulated):
+Caveats (from the RTL):
 - The CPU is not stalled by SORT (`stall` only covers `io_sel` and `dma_busy`); software must poll STATUS.DONE.
-- A wb_sort access costs 4 CPU cycles (see the IO-split section). The master holds `cyc & stb` for the ACK cycle too, so the slave sees the access twice: register writes are idempotent, and a CTRL START write raises `start` for two cycles, which is harmless because only IDLE samples it.
+- A wb_sort access costs 4 CPU cycles (see the IO-split section). The master holds `cyc & stb` for the ACK cycle too, but the slave accepts an access only while its ACK is low, so each access is carried out once.
 - SRC/DST/LEN are not write-protected while BUSY, and `length`, `src_addr` and `dst_addr` are re-read live (INIT, PREPARE, PASS_DONE, copy-back), so changing them mid-sort corrupts the result. A START while BUSY is lost.
 - SRC and DST are byte addresses into the local `data_memory` only (no bounds check; beyond `MEM_SIZE` reads are X). The ping-pong design implies a scratch region the size of the data at DST, and `SRC == DST` with `LEN >= 2` merges in place and appears to be unsafe; use distinct, non-overlapping buffers.
 - A CPU store to local memory during a sort withdraws `i_mem_grant` for that cycle; SORT holds its pending write and retries, so nothing is lost.

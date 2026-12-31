@@ -32,6 +32,7 @@ rv32i-soc/
 │   └── riscv-tests/
 │       ├── VERIFICATION.md            # Official rv32ui verification report
 │       └── REPRODUCING.md             # Re-run any single official test
+├── latex/                             # Project report: sources and report.pdf
 └── hardware/
     ├── src/
     │   ├── bus/

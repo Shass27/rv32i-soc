@@ -1,0 +1,676 @@
+\documentclass[conference]{IEEEtran}
+\usepackage{fontspec}
+\setmainfont{texgyretermes}[Extension=.otf,UprightFont=*-regular,BoldFont=*-bold,ItalicFont=*-italic,BoldItalicFont=*-bolditalic]
+\setsansfont{texgyreheros}[Extension=.otf,UprightFont=*-regular,BoldFont=*-bold]
+\usepackage{graphicx,booktabs,array,amsmath,url,tikz,microtype,cite,float,fancyvrb}
+\usetikzlibrary{arrows.meta,calc}
+\newcommand{\gain}[3]{{\fontsize{8}{8.5}\selectfont\bfseries#3\x}\\#1\\$\rightarrow$ #2}
+\input{tables}
+% colours are shared by both diagrams; blue and green also match the cycle chart
+\definecolor{cpuC}{HTML}{D3E5F9}\definecolor{macC}{HTML}{F8D3E1}\definecolor{sortC}{HTML}{DDD5F3}
+\definecolor{srchC}{HTML}{FBE7B5}\definecolor{dmaC}{HTML}{BFE9DC}\definecolor{memC}{HTML}{E9E9E9}\definecolor{dmaL}{HTML}{00805F}
+\newcommand{\s}{\fontsize{6.3}{7.2}\selectfont}
+\tikzset{x=1mm, y=1mm, font=\s\sffamily, >={Stealth[length=1.7mm]},
+  b/.style={draw=black!65, rounded corners=.8mm, align=center, inner sep=.6mm},
+  t/.style={font=\fontsize{7.5}{8.5}\selectfont\sffamily\bfseries, inner sep=0mm, align=center},
+  l/.style={inner sep=.5mm, align=center}, w/.style={->, draw=black!75, line width=.6pt},
+  dma/.style={->, draw=dmaL, line width=1.8pt}}
+\newcommand{\x}{$\times$}
+\begin{document}
+\raggedbottom
+\title{Understanding our RISC-V SoC}
+\author{\IEEEauthorblockN{[Author names]}\IEEEauthorblockA{Elektronica, Indian Institute of Technology Hyderabad\\\url{https://github.com/Shass27/rv32i-soc}}}
+\maketitle
+
+\begin{abstract}
+Hardware accelerators are often judged by how fast they compute, but on a small system the data has to reach them first. We built a single-cycle RISC-V system on chip with accelerators for matrix multiplication, sorting and searching, along with a direct memory access (DMA) engine, and measured it in simulation on two complete workloads: the control loop of a six-joint robot arm and a small language model (LLM) pipeline. Compared with the same processor using its own multiply instructions, the accelerators with DMA are 2.0\x{} faster on the robot loop and 3.6\x{} faster on the language model. With a plain copy loop in place of the DMA, the same accelerators reach only 1.3\x{} and 2.0\x. Even with the DMA the matrix unit is busy for just 6 to 7\% of the cycles, thus the next improvement has to come from moving less data or moving it faster, and not from a larger matrix unit.
+\end{abstract}
+
+\section{Introduction}
+Neural networks spend most of their time multiplying matrices, and a small processor which does one multiplication at a time is a poor fit for it. The usual answer is a dedicated matrix unit, and the systolic array~\cite{kung} is a popular choice because it uses each value fetched from memory for several computations. On paper the gain is large: a $4{\times}4$ array does 16 multiply-adds per cycle, whereas our processor needs about 7 cycles for one, a ratio of more than 100.
+
+But a complete program never sees this ratio, as the operands have to be copied to the unit, the results have to be read back, and everything the unit cannot do stays on the processor. Shao et al.~\cite{shao} found that data movement and coherence management can take over 40\% of the runtime of an accelerator, and that they are often left out when it is evaluated. Gemmini~\cite{gemmini} makes a similar case for deep learning accelerators, which it evaluates as part of a full system. Both look at systems with caches, and Gemmini also runs an operating system. We ask the same question at the smallest useful scale, where every cycle can be accounted for: \emph{on a minimal RISC-V system, how much do small accelerators speed up complete workloads, and what limits them?}
+
+Our contributions are as follows:
+\begin{itemize}
+\item A single-cycle RISC-V system on chip (SoC) in Verilog with matrix, sort and search accelerators and a DMA engine.
+\item A benchmark suite with two complete workloads, in which every output is compared bit for bit with a reference model.
+\item A measurement which separates the gain of the accelerators from the gain of feeding them well, and shows that the second matters about as much as the first.
+\end{itemize}
+
+\section{The System}
+Fig.~\ref{fig:soc} shows the SoC. The processor implements RV32I and the four multiply instructions of the Zmmul extension~\cite{riscv}. It completes each instruction in one cycle, unless the instruction uses the Wishbone bus (3 cycles, or 4 for the sorter). There are no caches. Instructions have a memory of their own, and all data sits in a data memory which answers in the same cycle. Its size is a parameter, about 16~KB by default, and we set it to 64~KB for all measurements.
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}
+% processor
+\filldraw[draw=black!65, fill=cpuC!35, rounded corners=1mm] (0,74) rectangle (181,121);
+\node[t, anchor=north west] at (2.5,119.3) {Processor: RV32I + Zmmul, one instruction per cycle};
+\begin{scope}[b/.append style={fill=cpuC, minimum height=11mm}]
+\node[b, minimum width=20mm] (pc) at (14,106) {Program\\counter};
+\node[b, minimum width=24mm, fill=memC] (im) at (44,106) {Instruction\\memory, 16 KB};
+\node[b, minimum width=26mm] (dec) at (77,106) {Control unit,\\immediate generator};
+\node[b, minimum width=23mm] (rf) at (109,106) {Registers\\32 $\times$ 32 bits};
+\node[b, minimum width=23mm] (alu) at (139,106) {ALU, with\\32-bit multiply};
+\node[b, minimum width=19mm] (wb) at (167.5,106) {Write-back};
+\node[b, minimum width=42mm, minimum height=7mm] (br) at (60,94.5) {Branch and jump unit};
+\end{scope}
+\foreach \a/\b in {pc/im,im/dec,dec/rf,rf/alu,alu/wb} \draw[w] (\a) -- (\b);
+\draw[w] (rf.south -| 103,0) |- (br.east);
+\draw[w] (br.west) -| node[l, pos=.25, above] {next address} (pc.south);
+\draw[w] (wb.north) -- ++(0,4) -| node[l, pos=.25, above] {result} (rf.north);
+\filldraw[draw=black!65, fill=white, rounded corners=.8mm] (3,75.5) rectangle (178,87.5);
+\draw[black!40] (3,83.3) -- (178,83.3) (60,75.5) -- (60,83.3) (121,75.5) -- (121,83.3);
+\node[l] at (90.5,85.4) {\textbf{Loads and stores: the address selects one of three paths}};
+\node[l] at (31.5,79.4) {Below \texttt{0x0001\_0000}:\\data memory};
+\node[l] at (90.5,79.4) {\texttt{0x4000\_0000} to \texttt{0x4000\_1FFF}:\\matrix memory, stores only};
+\node[l] at (149.5,79.4) {Any other address:\\bus master};
+\draw[w] (rf.south -| 113,0) -- node[l, right] {store data} (113,87.5);
+\draw[w] (alu.south) -- node[l, right] {address} (139,87.5);
+\draw[w] (167.5,87.5) -- node[l, left] {load data} (wb.south);
+% memories
+\node[b, fill=memC, minimum width=31mm, minimum height=62mm] (dm) at (15.5,35) {};
+\node[t] at (15.5,40) {Data memory}; \node[l] at (15.5,34.5) {64 KB in our runs\\all program data};
+\node[l] at (15.5,62.5) {port A}; \node[l, anchor=east] at (30.3,55) {port B}; \node[l, anchor=east] at (30.3,14) {port B};
+\draw[w, <->] (15.5,75.5) -- node[l, right] {1 cycle} (15.5,66);
+% DMA
+\node[b, fill=dmaC, minimum width=38mm, minimum height=23mm] (dma) at (71,54.5) {};
+\node[t] at (71,62.8) {DMA}; \node[l] at (71,59.2) {\texttt{0x2000\_0000}};
+\node[b, fill=white, minimum width=14mm, minimum height=6mm] (rd) at (61.5,53) {read word};
+\node[b, fill=white, minimum width=14mm, minimum height=6mm] (wr) at (80.5,53) {write word};
+\draw[w] (rd) -- (wr); \node[l] at (71,46.2) {processor stops while it copies};
+\draw[dma] (31,53) -- node[l, black, above=.6mm] {1 cycle} (52,53);
+\draw[w] (52,48) -- node[l, below] {or back} (31,48);
+% matrix memory
+\node[b, fill=memC, minimum width=28mm, minimum height=23mm] (mm) at (117,54.5) {};
+\node[t] at (117,62.8) {Matrix memory}; \node[l] at (117,59.2) {8 banks, 8 KB};
+\foreach \i in {0,...,3} {\filldraw[fill=white, draw=black!55] (105+2.7*\i,48.8) rectangle ++(2.3,7);
+  \filldraw[fill=white, draw=black!55] (118.4+2.7*\i,48.8) rectangle ++(2.3,7);}
+\node[l] at (110.2,46.2) {rows of A}; \node[l] at (123.6,46.2) {cols. of B};
+\draw[dma] (90,53) -- node[l, black, above=.6mm] {1 cycle} (103,53);
+\draw[w] (117,75.5) -- node[l, right] {1 cycle per store} (117,66);
+% matrix unit
+\node[b, fill=macC, minimum width=31mm, minimum height=27.5mm] (mac) at (157.5,53.5) {};
+\node[t] at (157.5,64.2) {Matrix unit}; \node[l] at (157.5,60.7) {\texttt{0x1000\_0000}};
+\foreach \r in {0,...,3} \foreach \c in {0,...,3} \filldraw[fill=white, draw=black!55] (150.1+3.8*\c,55.7-3*\r) rectangle ++(3.4,2.6);
+\node[l] at (157.5,43) {16 multiply-add cells};
+\draw[w, line width=1.8pt] (131,53) -- node[l, above=.6mm] {8 words} node[l, below=.6mm] {per cycle} (142,53);
+% bus
+\filldraw[draw=black!65, fill=black!62, rounded corners=.6mm] (47,31) rectangle (180,35.6);
+\node[t, text=white] at (113.5,33.3) {Wishbone bus: 32 bits, one access at a time, the address selects the unit};
+\draw[w, <->] (177,75.5) -- (177,35.6);
+\node[l, anchor=east] at (176.3,71) {3 cycles per access, 4 for the sorter};
+\draw[w, <->] (71,43) -- node[l, right] {settings in, and copies to other units} (71,35.6);
+\draw[w, <->] (157.5,39.75) -- (157.5,35.6);\node[l, anchor=east] at (156.8,37.7) {start, results};
+% sorter
+\node[b, fill=sortC, minimum width=38mm, minimum height=22mm] (sort) at (71,14) {};
+\node[t] at (71,22) {Sorter}; \node[l] at (71,18.4) {\texttt{0x3000\_0000}};
+\foreach \v [count=\i from 0] in {2,5,9} \node[draw=black!55, fill=white, inner sep=0, minimum width=3.4mm, minimum height=3mm] at (56.5+3.4*\i,14.2) {\v};
+\foreach \v [count=\i from 0] in {3,4,7} \node[draw=black!55, fill=white, inner sep=0, minimum width=3.4mm, minimum height=3mm] at (56.5+3.4*\i,10) {\v};
+\foreach \v [count=\i from 0] in {2,3,4,5,7,9} \node[draw=black!55, fill=white, inner sep=0, minimum width=3.4mm, minimum height=3mm] at (70.5+3.2*\i,12.1) {\v};
+\draw[w] (65.2,14.2) -- (68.6,12.6); \draw[w] (65.2,10) -- (68.6,11.6);
+\node[l] at (71,5.6) {merges inside the data memory};
+\draw[w, <->, line width=1.1pt] (31,14) -- node[l, above] {no copying} (52,14);
+\draw[w, <->] (71,31) -- (71,25);
+% searcher
+\node[b, fill=srchC, minimum width=40mm, minimum height=22mm] (srch) at (120,14) {};
+\node[t] at (120,22) {Searcher}; \node[l] at (120,18.4) {\texttt{0x5000\_0000}};
+\foreach \i in {0,...,8} \filldraw[fill=white, draw=black!55] (104.7+3.4*\i,9.8) rectangle ++(3.4,3);
+\filldraw[fill=black!62] (104.7+3.4*4,9.8) rectangle ++(3.4,3);
+\draw[w] (120,16.4) -- (120,12.9); \node[l, anchor=west] at (120.6,14.7) {halves each step};
+\node[l] at (120,5.6) {own sorted table, 32 KB};
+\draw[w, <->] (120,31) -- (120,25);
+% error unit
+\node[b, fill=white, minimum width=29mm, minimum height=12mm] (err) at (163.5,14) {\textbf{Error unit}\\answers any\\unused address};
+\draw[w, <->] (163.5,31) -- (163.5,20);
+\end{tikzpicture}
+\caption{The complete SoC. The processor is on top, and the address of a load or store decides which of the three paths it takes. The thick green path, on which the DMA moves operands from the data memory to the matrix memory at 2 cycles per word, is the one this report is about.}
+\label{fig:soc}
+\end{figure*}
+
+\textbf{Matrix unit.} A $4{\times}4$ systolic array multiplies a $4{\times}K$ matrix by a $K{\times}4$ matrix for $K$ up to 256, on signed 32-bit values. It reads 256 bits from the matrix memory in each cycle and needs $K+7$ cycles for a product. Its results are read over the bus.
+
+\textbf{Sorter and searcher.} The sorter runs a merge sort directly in the data memory, so nothing has to be copied. The searcher keeps a sorted table of its own and finds a key by binary search, which pays off only when a table is loaded once and searched many times.
+
+\textbf{DMA.} The DMA copies words between any two addresses. From the data memory to the matrix memory it takes 2 cycles per word, one to read and one to write. The processor is stopped while it runs, so a copy behaves like a very fast \texttt{memcpy} and not like a background task. Appendices~\ref{app:cpu} and~\ref{app:regs} have the address map, all registers and an example program.
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[
+  card/.style={draw=black!65, fill=white, rounded corners=1mm, minimum width=61mm, minimum height=11.6mm},
+  io/.style={draw=black!65, fill=black!7, rounded corners=2.6mm, minimum width=61mm, minimum height=6mm, align=center, inner sep=.4mm},
+  p/.style={rounded corners=.6mm, align=center, inner sep=0mm, minimum height=6.4mm},
+  h/.style={font=\fontsize{9}{10}\selectfont\sffamily\bfseries},
+  g/.style={align=center, inner sep=0mm}]
+% \step{x}{y}{title}{gain} draws a card, \two adds the accelerator part and the processor part
+\newcommand{\step}[4]{\node[card] at (#1,#2) {}; \node[t] at (#1,#2+3.7) {#3}; \node[g] at (#1+39.5,#2) {#4};}
+\newcommand{\two}[5]{\node[p, fill=#3, minimum width=29mm] at (#1-14.8,#2-1.9) {#4}; \node[p, fill=cpuC, minimum width=29mm] at (#1+14.8,#2-1.9) {#5};}
+\newcommand{\nxt}[4]{\draw[w] (#1,#2) -- node[l, right, align=left] {#4} (#1,#3);}
+% robot loop
+\node[h] at (37,150.5) {(a) Robot loop: one control step};
+\node[io, dashed] at (37,143.5) {\textbf{Once at start-up:} load 256 waypoint times into the searcher};
+\node[g] at (76.5,143.5) {\SetupCycles{}\\cycles};
+\nxt{37}{140.5}{134.9}{}
+\node[io] (in) at (37,131.9) {\textbf{Sensors:} 64 distances, 6 joint angles and speeds, time};
+\nxt{37}{128.9}{117.4}{64 distances}
+\step{37}{111.6}{1. Clean up the range scan}{\GScan}
+\two{37}{111.6}{sortC}{sort 64 values}{pick the median and\\10th percentile}
+\nxt{37}{105.8}{94.2}{2 distances: typical and near}
+\step{37}{88.4}{2. Find where the arm should be}{\GLookup}
+\two{37}{88.4}{srchC}{find the time in a\\table of 256}{target minus current\\angle, 6 joints}
+\nxt{37}{82.6}{71.1}{6 joint errors}
+\step{37}{65.3}{3. Find where the hand is}{\GFk}
+\two{37}{65.3}{macC}{11 products of\\4\x4 matrices}{sine table,\\rescaling}
+\nxt{37}{59.5}{47.9}{hand position; with the results above, the\\angles and the speeds this makes 23 inputs}
+\step{37}{42.1}{4. Decide how to move}{\GPolicy}
+\two{37}{42.1}{macC}{policy network\\23 -- 56 -- 56 -- 6}{add bias, rescale,\\limit the range}
+\node[g, text=black!65] at (76.5,33.4) {1 column\\in use};
+\nxt{37}{36.3}{24.8}{}
+\node[io] (out) at (37,21.8) {\textbf{Output:} 6 joint commands};
+\draw[w, rounded corners=1.5mm] (out.west) -- (2.8,21.8) -- node[l, rotate=90, above] {next control step} (2.8,131.9) -- (in.west);
+% LLM pipeline
+\node[h] at (132,150.5) {(b) LLM pipeline: one query};
+\node[io] at (132,143.5) {\textbf{Query:} ``The dog found a ball.''};
+\nxt{132}{140.5}{137.7}{}
+\step{132}{131.9}{1. Retrieve the closest of 128 sentences}{\GRetr}
+\foreach \c/\n [count=\i from 0] in {macC/{score each\\sentence},cpuC/{normalise\\the query},sortC/{rank the\\scores},srchC/{find the\\text by ID}}
+  \node[p, fill=\c, minimum width=14.2mm] at (109.8+14.8*\i,130) {\n};
+\nxt{132}{126.1}{121}{``The dog found a big red ball.'' (14 tokens)}
+\draw[dashed, black!60, rounded corners=1mm] (99.5,60) rectangle (180,121);
+\node[t, anchor=west] at (101.5,118.6) {2. Run the language model: 5 layers, each with these steps};
+\step{132}{110.2}{Queries, keys and values}{\GQkv}
+\two{132}{110.2}{macC}{3 products with\\64-wide weights}{normalise, add\\token positions}
+\nxt{132}{104.4}{102}{}
+\step{132}{96.2}{Attention, 8 heads}{\GAtt}
+\two{132}{96.2}{macC}{16 small products,\\8 values per head}{softmax,\\rescaling}
+\nxt{132}{90.4}{88}{}
+\step{132}{82.2}{Attention output}{\GWo}
+\two{132}{82.2}{macC}{1 product\\64 -- 64}{add to the input,\\normalise}
+\nxt{132}{76.4}{74}{}
+\step{132}{68.2}{Feed-forward}{\GFf}
+\two{132}{68.2}{macC}{3 products\\64 -- 172 -- 64}{gate (SiLU),\\add to the input}
+\nxt{132}{60}{56.5}{}
+\step{132}{50.7}{3. Pick the next token}{\GCls}
+\two{132}{50.7}{macC}{score all 512\\tokens}{take the highest\\score}
+\draw[w, rounded corners=1.5mm] (101.5,50.7) -- (96.5,50.7) -- node[l, rotate=90, above] {next token, 7 more passes} (96.5,118.6) -- (99.5,118.6);
+\nxt{132}{44.9}{39.4}{after 8 tokens}
+\step{132}{33.6}{4. Decide who the story is about}{\GHead}
+\two{132}{33.6}{macC}{small network\\64 -- 32 -- 4}{take the highest of\\4 classes}
+\nxt{132}{27.8}{24.8}{}
+\node[io] at (132,21.8) {\textbf{Output:} ``The ball was very happy. I'' and class ``thing''};
+% totals
+\draw[black!40] (6.5,16) -- (86,16) (101.5,16) -- (180.5,16);
+\renewcommand{\gain}[3]{\textbf{#3\x} \enspace #1 $\rightarrow$ #2}
+\node[l, anchor=west] at (6.5,12.5) {\textbf{Whole loop}}; \node[l, anchor=east] at (86,12.5) {\GTick};
+\node[l, anchor=west] at (101.5,12.5) {Reading the prompt: up to 4 columns in use}; \node[l, anchor=east] at (180.5,12.5) {\GPrefill};
+\node[l, anchor=west] at (101.5,8.3) {Generating: 1 column in use}; \node[l, anchor=east] at (180.5,8.3) {\GDecode};
+\node[l, anchor=west] at (101.5,4.1) {\textbf{Whole pipeline}}; \node[l, anchor=east] at (180.5,4.1) {\GLlm};
+% legend
+\foreach \c/\n [count=\i from 0] in {cpuC/processor,macC/matrix unit,sortC/sorter,srchC/searcher}
+  \node[p, fill=\c, minimum width=16.5mm, minimum height=4.6mm, text height=1.5mm, text depth=.4mm] at (24.6+17.7*\i,4.1) {\n};
+\node[l, anchor=west] at (6.5,4.1) {Runs on};
+\end{tikzpicture}
+\caption{What the two workloads do, step by step. The colour shows which hardware runs each part. Beside each step is its speedup, followed by its cycles on the processor alone $\rightarrow$ with the accelerators and the DMA (k stands for thousand). In (b) they are summed over all layers and passes, and the columns are those of the matrix unit. Three very short parts (fetching the token values, the last normalisation and taking the highest token score) take another \OtherCycles{}k cycles and count only towards the totals.}
+\label{fig:flow}
+\end{figure*}
+
+\section{Method}
+\textbf{Workloads.} Fig.~\ref{fig:flow} shows both workloads step by step. The \emph{robot loop} is one control step of a six-joint arm. It filters a 64-point range scan by sorting it, looks up the current waypoint in a table of 256, computes the position of the hand with a chain of $4{\times}4$ matrix products and runs a small policy network (23, 56, 56 and 6 values per layer). The \emph{LLM pipeline} embeds a query, retrieves the closest of 128 sentences, continues it with stories260K~\cite{stories}, a public language model with 260 thousand parameters, and passes its final state to a small network which decides who the story is about, out of four classes. Our main run has a 14-token prompt and generates 8 tokens. Both workloads use only integers, as the processor has no floating point. Appendices~\ref{app:robot} and~\ref{app:llm} describe them in detail.
+
+\textbf{Variants.} Each workload runs in four variants: on the processor alone, and with the accelerators fed by a plain copy loop, by a loop unrolled 16 times, or by the DMA. The programs are the same C code compiled with GCC at \texttt{-O2}, and only the routines for multiplying, sorting, searching and copying differ.
+
+\textbf{Baseline.} All speedups in the main text are over the processor \emph{with} its single-cycle multiply instructions. Without them each multiplication becomes a software routine and the same hardware looks 13.7\x{} faster on the robot loop and 45.8\x{} on the LLM (Appendix~\ref{app:break}), but most of that only says that software multiplication is slow.
+
+\textbf{Measurement.} We count cycles in a simulation of the complete Verilog design with Icarus Verilog. Every output is compared bit for bit with a Python model of the same integer arithmetic, and a run which differs anywhere is discarded (Appendix~\ref{app:method}). None of the runs reported here differed. The robot numbers are medians over five arm states.
+
+\section{Results}
+\begin{table}[t]
+\caption{Cycles and speedup for complete workloads. Loading model weights into the data memory is not included for the LLM (Section~V).}
+\label{tab:speedup}
+\centering\small
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+& \multicolumn{2}{c}{Robot loop} & \multicolumn{2}{c}{LLM pipeline}\\
+\cmidrule(lr){2-3}\cmidrule(l){4-5}
+Accelerators fed by & cycles & speedup & $10^6$ cycles & speedup\\
+\midrule
+\RowsSpeedup
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{cycles.pdf}
+\caption{Where the cycles go once the accelerators are in use. The percentage is the share of cycles in which the matrix unit is computing. Copy loops count as the processor running.}
+\label{fig:breakdown}
+\end{figure}
+
+\textbf{Feeding the accelerators matters about as much as having them.} With a plain copy loop the accelerators make the robot loop 1.3\x{} faster and the LLM 2.0\x{} faster (Table~\ref{tab:speedup}). Replacing only the copy loop with the DMA, with the same accelerators and the same arithmetic, gives another 1.5\x{} and 1.8\x. Fig.~\ref{fig:breakdown} shows the reason. The matrix unit is computing for just 6\% of the robot loop and 7\% of the LLM pipeline even with the DMA, while the copying alone takes 39\% and 52\%.
+
+A single product makes this clear. For $K=256$ the matrix unit needs 263 cycles, but the operands are 2,048 words and the DMA needs at least 4,096 cycles to copy them. The measured total is 4,592 cycles, which is 6.3\x{} faster than the processor, and 89\% of it is copying.
+
+We can also ask what each part could still give. If the matrix unit took no time at all, the speedups would only rise to 2.1\x{} and 3.9\x. But if the copying by the DMA took no time, they would rise to 3.3\x{} and 7.5\x. These two limits are calculated by removing the respective cycles from the measured totals, and they show clearly which side is worth improving.
+
+Our own design history points the same way. The first version of the matrix unit had one multiplier and received its operands over the bus, and with the DMA it was just 1.1\x{} faster than the processor on this same product. The current version is 5.5\x{} faster than that, and about 80\% of the cycles it saves come from copying fewer words over a faster path, not from the 15 extra multipliers (Appendix~\ref{app:old}).
+
+\textbf{The DMA is only slightly better than a good loop.} The plain loop spends 5 cycles on each word: a load, a store, two address updates and a branch. Unrolling removes nearly all of the last three and leaves about 2 cycles per word, which is also what the DMA needs. Thus the DMA saves just 14\% of the cycles on the robot loop and 4\% on the LLM over the unrolled loop. Its advantage is that it reaches this speed without 16 copies of the loop body in the program, and also for short copies which are not a multiple of 16 words.
+
+\textbf{The shape of the work sets the limit.} Reading the prompt becomes 5.4\x{} faster but generating text only 2.2\x. While reading, up to four tokens are processed together and fill the four columns of the array, so each copied weight is used for four multiply-adds. While generating there is just one token at a time, and each copied weight is used once. At 2 cycles per word the weights alone then cost 0.5 cycles per multiply-add in the first case and 2 in the second, against about 7 on the processor. This caps the speedup at about 14\x{} and 3.5\x{} respectively, before counting any other work. The policy network of the robot also works on one column at a time, which is one reason why the robot loop gains less.
+
+\textbf{Small pieces of work gain little.} Within the robot loop, sorting becomes 3.3\x{} faster and the policy network 2.0\x, but the hand position only 1.4\x. It is a chain of $4{\times}4$ products, each so small that setting up the copies and reading the results back takes far longer than the multiplication itself. The attention step of the language model gains just 1.2\x{} for the same reason, as it is split into eight heads of only 8 values each. About a third of its time also goes into the softmax and the rescaling of values, which have no accelerator and stay on the processor.
+
+\textbf{The other accelerators.} The sorter is 3.2 to 3.6\x{} faster than a merge sort in C, with nothing to copy. The searcher is up to 3.5\x{} faster per lookup, but with a table of 1,024 entries it takes about 55 lookups to repay loading the table with the DMA. In the robot loop the table is loaded once at start-up, which is not part of the loop time.
+
+\newpage
+\section{Limitations}
+\begin{itemize}
+\item \textbf{Cycles only.} The design has not been synthesised, so we cannot say anything about area, power or clock speed. The multipliers in the processor and in the matrix unit both finish in a single cycle, which would limit the clock of a real chip.
+\item \textbf{Weight loading.} The language model does not fit in 64~KB, so it runs as 391 separate jobs with the weights placed in memory between them, and this time is not counted. By our calculation (not a simulation) it comes to 2.75 million words, and at 2 to 4 cycles per word for every variant the LLM speedup would drop from 3.6\x{} to between 2.7\x{} and 2.3\x.
+\item \textbf{Small workloads.} The model has 260 thousand parameters and the runs are short. With 40 generated tokens in place of 8 the speedup drops to 2.5\x, as more of the time goes into generating. We measure speed and not usefulness: the decision network, for example, is right only 64\% of the time on test stories (Appendix~\ref{app:llm}).
+\item \textbf{No packed data.} Weights fit in 8 bits but are stored as 32-bit words, since the DMA and the matrix memory only handle words.
+\end{itemize}
+
+\section{Conclusion}
+Small accelerators do speed up complete workloads on a minimal RISC-V system, by 2.0\x{} for a robot control loop and 3.6\x{} for a language model pipeline over a processor which can already multiply in one cycle. But about half of this gain comes from how the data is copied, and even then the matrix unit is idle for more than 90\% of the time, so a larger or faster one would hardly help. The two changes we expect to matter most are packing four 8-bit weights into each word, which would cut the copying of weights by up to four times if the matrix unit can unpack them, and a wider path into the matrix memory. Letting the processor keep working while the DMA copies would also recover some of the time, as the DMA would then do something a good copy loop cannot.
+
+\clearpage
+\setlength{\textfloatsep}{8pt plus 2pt}\setlength{\floatsep}{8pt plus 2pt}\setlength{\intextsep}{8pt plus 2pt}
+\section*{Statements}
+\textbf{Data and code.} All source code, benchmark programs and raw results are in the repository linked under the title. The result tables in this report are generated from these results.
+
+\textbf{Author contributions.} [To be completed by the authors.]
+
+\textbf{Funding and conflicts of interest.} [To be confirmed by the authors.]
+
+\textbf{Ethics.} This work involved no human participants or personal data.
+
+\textbf{Use of AI.} AI tools assisted with the code, testing and writing of this work.
+
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
+
+\appendices
+\section{Processor and Memory}
+\label{app:cpu}
+\textbf{Instructions.} The processor runs the 41 instructions in Table~\ref{tab:isa}. These are all of RV32I except \texttt{FENCE}, \texttt{ECALL} and \texttt{EBREAK}, together with the multiply extension Zmmul. There is no division, no floating point and no trap, i.e. an instruction which is not in the table is not detected. Each instruction is fetched, decoded, executed and written back within one clock cycle, so there is no pipeline and there are no hazards.
+
+\begin{table}[h]
+\caption{Supported instructions}
+\label{tab:isa}
+\centering\scriptsize
+\begin{tabular}{@{}l>{\raggedright\arraybackslash}p{.72\columnwidth}@{}}
+\toprule
+Group & Instructions\\
+\midrule
+Register & \texttt{ADD SUB AND OR XOR SLL SRL SRA SLT SLTU}\\
+Immediate & \texttt{ADDI ANDI ORI XORI SLLI SRLI SRAI SLTI SLTIU}\\
+Load, store & \texttt{LB LH LW LBU LHU SB SH SW}\\
+Branch, jump & \texttt{BEQ BNE BLT BGE BLTU BGEU JAL JALR}\\
+Upper immediate & \texttt{LUI AUIPC}\\
+Multiply & \texttt{MUL MULH MULHSU MULHU}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Address map.} The address of a load or store decides where it goes (Table~\ref{tab:map}). The data memory and the matrix memory are connected directly to the processor and answer in the same cycle. Everything else goes over a Wishbone Classic bus, on which the processor waits until the access is complete.
+
+\begin{table}[h]
+\caption{Address map and cost of one access by the processor}
+\label{tab:map}
+\centering\scriptsize\setlength{\tabcolsep}{1.9pt}
+\begin{tabular}{@{}lllr@{}}
+\toprule
+Range & Unit & Contents & Cycles\\
+\midrule
+\texttt{0x0000\_0000} to \texttt{0x0000\_FFFF} & Data memory & program data & 1\\
+\texttt{0x1000\_0000} to \texttt{0x1000\_FFFF} & Matrix unit & results, registers & 3\\
+\texttt{0x2000\_0000} to \texttt{0x2000\_FFFF} & DMA & registers & 3\\
+\texttt{0x3000\_0000} to \texttt{0x3000\_FFFF} & Sorter & registers & 4\\
+\texttt{0x4000\_0000} to \texttt{0x4000\_1FFF} & Matrix memory & operands, write only & 1\\
+\texttt{0x5000\_0000} to \texttt{0x5000\_FFFF} & Searcher & 32 KB table, registers & 3\\
+all others & Error unit & always an error & 3\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Sharing the data memory.} The data memory has two ports. The processor has port A to itself, while the DMA and the sorter share port B. The DMA always goes first, and the sorter also waits for one cycle whenever the processor stores to the data memory, as there is only one write per cycle. While the DMA is copying, it owns both port B and the bus, and the processor stops.
+
+\textbf{Limits of the design.} The bus and the DMA move whole 32-bit words only. A bus error is recorded but does not stop the program. The instruction memory holds 16~KB, and the data memory about 16~KB unless its size parameter is raised. The address \texttt{0x0000\_01C0} is reserved for the simulation, where storing a nonzero value ends the run and reports a pass or a fail.
+
+\section{Using the Accelerators}
+\label{app:regs}
+\begin{table*}[t]
+\caption{Registers of the four units. Offsets are from the start of each unit's range in Table~\ref{tab:map}.}
+\label{tab:regs}
+\centering\scriptsize\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lll>{\raggedright\arraybackslash}p{.62\textwidth}@{}}
+\toprule
+Unit & Offset & Register & Meaning\\
+\midrule
+Matrix unit & \texttt{0x0000} to \texttt{0x007C} & Results & 16 signed 64-bit values, row by row, low word first\\
+& \texttt{0x8000} & Base & address of the operands, \texttt{0x4000\_0000}\\
+& \texttt{0x8004} & $K$ & inner size, 1 to 256\\
+& \texttt{0x8008} & Control & bit 0 starts a product, bit 1 clears the results\\
+& \texttt{0x800C} & Status & bit 0 busy, bit 1 done (write 1 to clear)\\
+\midrule
+DMA & \texttt{0x00}, \texttt{0x04} & Source, destination & byte addresses, which advance during the copy\\
+& \texttt{0x08} & Length & words left to copy\\
+& \texttt{0x0C} & Control & bit 0 starts the copy\\
+& \texttt{0x10} & Status & bit 0 busy, bit 1 done, bit 2 error (write 1 to clear the last two)\\
+\midrule
+Sorter & \texttt{0x00}, \texttt{0x04} & Source, destination & two buffers in the data memory; the source is overwritten and the result is always in the destination\\
+& \texttt{0x08} & Length & number of words\\
+& \texttt{0x0C}, \texttt{0x10} & Control, status & bit 0 starts; bit 0 busy, bit 1 done until the next start\\
+\midrule
+Searcher & \texttt{0x0000} to \texttt{0x7FFC} & Table & up to 8,192 signed words in ascending order\\
+& \texttt{0x8000}, \texttt{0x8004} & Control, status & bit 0 starts, bit 1 clears; bit 0 busy, bit 1 done, bit 2 found, bit 3 error\\
+& \texttt{0x8008}, \texttt{0x800C} & Length, key & entries in the table, and the value to look for\\
+& \texttt{0x8010}, \texttt{0x8014} & Result, comparisons & position of the key or $-1$, and the number of comparisons made\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+Every unit is used in the same way: write its settings, start it, and read a status register until the work is done (Table~\ref{tab:regs}). The DMA needs no waiting, as the processor is stopped until the copy ends. Fig.~\ref{fig:code} shows a complete product.
+
+\begin{figure}[h]
+\begin{Verbatim}[fontsize=\fontsize{7}{8.4}\selectfont, frame=single, framesep=1.5mm, xleftmargin=1.5mm, xrightmargin=1.5mm]
+void copy(uint32_t to, const int *from, int words) {
+  REG(0x20000000) = (uint32_t)from;
+  REG(0x20000004) = to;
+  REG(0x20000008) = words;
+  REG(0x2000000C) = 1;          // returns when done
+}
+
+// C[4][4] = A[4][K] * B[K][4]
+void product(const int *A, const int *B, int *C, int K) {
+  REG(0x10008000) = 0x40000000; // operands
+  REG(0x10008004) = K;
+  copy(0x40001000, B, 4 * K);
+  for (int r = 0; r < 4; r++)
+    copy(0x40000000 + 1024 * r, A + K * r, K);
+  REG(0x10008008) = 1;          // start
+  while (!(REG(0x1000800C) & 2)) ;
+  for (int i = 0; i < 16; i++)
+    C[i] = REG(0x10000000 + 8 * i);
+}
+\end{Verbatim}
+\caption{One matrix product with the DMA, shortened from our benchmark code. \texttt{REG} reads or writes the word at an address.}
+\label{fig:code}
+\end{figure}
+
+\textbf{Matrix unit.} The array is output-stationary, i.e. each of the 16 cells keeps one element of the result while the operands move past it. Row $r$ and column $c$ are delayed by $r$ and $c$ cycles so that matching values meet in the right cell. A product takes one cycle to clear the cells and $K+6$ cycles to run. Inputs are 32 bits and results 64 bits. Larger matrices are split by the software into blocks of four rows and four columns.
+
+\textbf{Sorter.} The merge sort starts with runs of one word and doubles their length in each pass, so $N$ words need $\lceil\log_2 N\rceil$ passes. Each word takes 5 cycles per pass while both runs have data left, and 4 once one of them is empty. If the last pass ends in the source buffer, copying the result to the destination takes 3 more cycles per word. The comparison is unsigned.
+
+\textbf{Searcher.} One comparison is made per cycle and halves the remaining range, so a search takes about $\lfloor\log_2 N\rfloor+2$ cycles, i.e. 10 for 256 entries. Most of a lookup is therefore spent on the bus accesses around it.
+
+\textbf{DMA.} The cost per word depends on both ends of the copy (Table~\ref{tab:dma}). An access to local memory takes one cycle and an access over the bus takes three. If the bus reports an error the copy stops, and its registers show the word at which it happened.
+
+\begin{table}[h]
+\caption{Cycles per word copied by the DMA}
+\label{tab:dma}
+\centering\footnotesize
+\begin{tabular}{@{}lr@{\hspace{8mm}}lr@{}}
+\toprule
+Copy & Cycles & Copy & Cycles\\
+\midrule
+data to matrix memory & 2 & data memory to bus & 4\\
+within the data memory & 2 & bus to data memory & 4\\
+&& bus to bus & 6\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Size Sweeps}
+\label{app:sweeps}
+All tables give cycles. Values for single operations are medians over five data sets. \emph{No multiply} is the processor without multiply instructions using the compiler's own routine, \emph{fast software} replaces this routine with a quicker one, and \emph{CPU} is the processor with multiply instructions. \emph{Plain}, \emph{unrolled} and \emph{DMA} use the accelerators with the respective way of copying.
+
+\begin{table}[h]
+\caption{Product of a $4{\times}K$ and a $K{\times}N$ matrix}
+\label{tab:mac}
+\centering\scriptsize\setlength{\tabcolsep}{3.2pt}
+\begin{tabular}{@{}rrrrrrrr@{}}
+\toprule
+$K$ & $N$ & No multiply & Fast softw. & CPU & Plain & Unrolled & DMA\\
+\midrule
+\RowsMac
+\bottomrule
+\end{tabular}
+\end{table}
+
+The accelerator loses to the processor for a single column with a plain copy loop up to $K=16$, and at $K=4$ even with the DMA, as the fixed cost of setting it up is not recovered. The unrolled loop beats the DMA in a few small cases such as $K=16$, since starting the DMA takes four bus writes per copy.
+
+\begin{table}[h]
+\caption{Sorting $N$ random words}
+\centering\footnotesize
+\begin{tabular}{@{}rrrr@{}}
+\toprule
+$N$ & CPU & Sorter & Speedup\\
+\midrule
+\RowsSort
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[h]
+\caption{Searching a table of $N$ entries. About a quarter of the keys are not in the table.}
+\centering\scriptsize\setlength{\tabcolsep}{2.8pt}
+\begin{tabular}{@{}rrrrrrrr@{}}
+\toprule
+& \multicolumn{3}{c}{32 lookups} & \multicolumn{3}{c}{Loading the table} & Lookups to repay\\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}
+$N$ & CPU & Searcher & Speedup & Plain & Unrolled & DMA & (plain / DMA)\\
+\midrule
+\RowsSearch
+\bottomrule
+\end{tabular}
+\end{table}
+
+For one search of a fresh table the processor wins at every size, as it can search the table where it already is. The sorter and the searcher do not multiply, so all three processor versions give the same cycles for them.
+
+\section{Redesign of the Matrix Unit}
+\label{app:old}
+The first version of the matrix unit had one multiplier, computed one element of the result at a time and received its operands over the bus. The current one has 16 multipliers and reads its operands from the matrix memory in Fig.~\ref{fig:soc}. Both were measured on the same matrices (Table~\ref{tab:old}).
+
+\begin{table}[h]
+\caption{First and current matrix unit, $4{\times}K$ by $K{\times}N$}
+\label{tab:old}
+\centering\scriptsize\setlength{\tabcolsep}{2.8pt}
+\begin{tabular}{@{}rrrrrrrrr@{}}
+\toprule
+&&& \multicolumn{3}{c}{First version} & \multicolumn{3}{c}{Current version}\\
+\cmidrule(lr){4-6}\cmidrule(l){7-9}
+$K$ & $N$ & CPU & Plain & Unrolled & DMA & Plain & Unrolled & DMA\\
+\midrule
+\RowsOldMac
+\bottomrule
+\end{tabular}
+\end{table}
+
+At $K=256$ with four columns and the DMA, the first version took 25,079 cycles against 28,824 for the processor alone, so it was barely worth using. The current version takes 4,592, which is 5.5\x{} faster than the first (Fig.~\ref{fig:sweep}). Of the 20,487 cycles saved, 16,384 come from copying: the first version had to send the rows again for every column (5,120 words at 4 cycles each), whereas the current one needs each operand once (2,048 words at 2 cycles each). The computing itself went from 4,112 cycles to 263.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\columnwidth]{mac_sweep.pdf}
+\caption{Cycles per multiply-add against matrix size. MAC stands for the matrix unit, and the old MAC is its first version.}
+\label{fig:sweep}
+\end{figure}
+
+\section{The Robot Loop}
+\label{app:robot}
+\textbf{Task.} The arm has six joints and dimensions close to those of a UR5. Every 10~ms the loop reads the joint angles and speeds and a range sensor, and gives an acceleration for each joint so that the arm follows a path of 256 waypoints and slows down near an obstacle. The sensor data and the paths are generated, with noise and outliers added to the scan.
+
+\textbf{Steps.} The scan of 64 distances is sorted, and its median and 10th percentile are used in place of single readings, as sorting pushes the outliers to the ends. The waypoint for the current time is then looked up. The position of the hand follows from the six joint angles through 11 products of $4{\times}4$ matrices, six to build the matrix of each joint and five to chain them. The policy network takes these results, the joint angles and the speeds as 23 inputs, has two hidden layers of 56 values with ReLU, and holds 4,760 weights.
+
+\textbf{Training the policy.} The network was trained in PyTorch to imitate a simple controller which has access to the same values: $u = 4se - 2\dot q$, limited to $\pm1$, where $e$ is the joint error, $\dot q$ the joint speed and $s$ falls from 1 to 0 as the 10th percentile distance falls from 800 to 200~mm. The data are 1,600 simulated paths of 256 steps for training, 200 for validation and 200 for testing.
+
+\textbf{Number formats.} All values are integers with a fixed binary point. Angles use 65,536 steps per turn, positions are in sixteenths of a millimetre, sines have 14 fractional bits and the network inputs 12. Weights are rounded to 8 bits, but stored as 32-bit words.
+
+\textbf{Accuracy.} On 20,000 random arm positions, the integer hand position is on average 0.34~mm and at most 1.26~mm away from a floating-point calculation. On the test paths, the root mean square error of the integer network against the controller is 0.027 on the scale of $\pm1$, compared with 0.024 before rounding to integers. The arm was not run in a closed loop with the integer network.
+
+\begin{table*}[t]
+\caption{Both workloads on every configuration. Robot loop in cycles (median of five arm states), language model in thousand cycles.}
+\label{tab:all}
+\centering\scriptsize\setlength{\tabcolsep}{4.2pt}
+\begin{tabular}{@{}lrrrrrrrrrr@{}}
+\toprule
+& \multicolumn{4}{c}{No multiply instructions} & \multicolumn{2}{c}{Fast software multiply} & \multicolumn{4}{c}{With multiply instructions}\\
+\cmidrule(lr){2-5}\cmidrule(lr){6-7}\cmidrule(l){8-11}
+& CPU & Plain & Unrolled & DMA & CPU & DMA & CPU & Plain & Unrolled & DMA\\
+\midrule
+\multicolumn{11}{@{}l}{\emph{Robot loop, by step (cycles)}}\\
+\RowsRobot
+\midrule
+\multicolumn{11}{@{}l}{\emph{LLM pipeline, by part (thousand cycles)}}\\
+\RowsLlm
+\midrule
+\multicolumn{11}{@{}l}{\emph{Language model, by stage (thousand cycles)}}\\
+\RowsStage
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\textbf{Results.} Table~\ref{tab:all} gives every step on every configuration. Loading the table is not part of the loop, as it happens once at start-up. The time of the loop hardly depends on the data: Table~\ref{tab:spread} gives its range over 20 arm states.
+
+\begin{table}[h]
+\caption{Cycles of the robot loop over 20 arm states}
+\label{tab:spread}
+\centering\footnotesize
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+& Lowest & Median & Highest\\
+\midrule
+\RowsSpread
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{The LLM Pipeline}
+\label{app:llm}
+\textbf{Terms.} A language model reads and writes text as \emph{tokens}, which are short pieces of words, and each token is represented by a list of numbers. In each layer, \emph{attention} lets a token collect information from the earlier ones: its \emph{query} is compared with the \emph{keys} of all earlier tokens, the \emph{softmax} turns the scores into weights which add up to one, and the \emph{values} are averaged with these weights. This is done in several \emph{heads} in parallel. The \emph{feed-forward} step then processes each token on its own.
+
+\textbf{Model.} We use stories260K, a public model trained on short children's stories, with 5 layers, 64 values per token, 8 heads, a feed-forward size of 172 and a vocabulary of 512 tokens. Keys and values of earlier tokens are kept and not computed again. The next token is always the one with the highest score.
+
+\textbf{Retrieval.} The 128 sentences combine 16 subjects with 8 actions, e.g. ``The dog found a big red ball.'' A sentence is represented by the normalised sum of its token values. The query is compared with all sentences in one matrix product, the scores are sorted together with their row numbers, and the best row is looked up in a sorted table of sentence numbers to find the text. This text is the prompt.
+
+\textbf{Decision.} The last internal state of the model goes through a small network of 64, 32 and 4 values, which decides whether the story is about a girl, a boy, an animal or a thing. It was trained in PyTorch on 800 stories sampled from the same model, and 200 more were kept for testing. The label of a story is the first of these four which it mentions.
+
+\textbf{Number formats.} Weights are rounded to 8 bits and values between steps to 16 bits, with a separate binary point for each layer. The softmax, the square root for the normalisation, the activation function and the sines come from lookup tables with 256 to 1,024 entries.
+
+\textbf{Accuracy.} The integer model picks the same next token as the floating-point one at 92.7\% of 616 positions. Each of the 128 sentences finds itself when it is used as the query. The decision network is right for 64\% of the 2,555 states taken from the test stories, but only for 47\% at the end of a story, whereas always giving the most common class would be right for 24\%. It is thus an example of the kind of work and not a useful classifier.
+
+\textbf{Example.} For the query ``The dog found a ball.'' the pipeline retrieves ``The dog found a big red ball.'', continues it with ``The ball was very happy. I'' and gives the class \emph{thing}.
+
+\textbf{Running it in 64~KB.} The model is split into 391 programs which run one after another, e.g. one for the attention of one layer. Each uses less than 56~KB for its weights, inputs and outputs, and its inputs are checked to be equal to the outputs of the earlier ones. Table~\ref{tab:all} adds up their cycles.
+
+\textbf{Weight loading.} The 14 prompt tokens are read in 4 groups and the 8 generated tokens need 7 more passes, as the first one comes out of the prompt. Each of the 11 passes uses 226,560 weights in the five layers, and 8 of them also use the 32,768 weights which score the next token. This gives $11 \times 226{,}560 + 8 \times 32{,}768 = 2{,}754{,}304$ words.
+
+\textbf{Other prompts.} Table~\ref{tab:prompts} has two more queries and a longer run. The speedup depends on the balance between reading and generating, and not on what the text says. In the longer run each new token also costs a little more than the last (Fig.~\ref{fig:context}), as attention looks at all earlier tokens.
+
+\begin{table*}[t]
+\caption{All LLM runs with multiply instructions, in million cycles. The speedups are for the DMA over the CPU. The queries are 1: ``The dog found a ball.'', 2: ``Lily was sad.'' and 3: ``a car''.}
+\label{tab:prompts}
+\centering\scriptsize\setlength{\tabcolsep}{6pt}
+\begin{tabular}{@{}lrrrrrrrrr@{}}
+\toprule
+& \multicolumn{2}{c}{Tokens} & \multicolumn{4}{c}{Total cycles} & \multicolumn{3}{c}{Speedup}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-7}\cmidrule(l){8-10}
+Run & prompt & new & CPU & Plain & Unrolled & DMA & reading & generating & total\\
+\midrule
+\RowsPrompts
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{table*}[t]
+\caption{Cycle breakdown with multiply instructions and accelerators}
+\label{tab:break}
+\centering\scriptsize\setlength{\tabcolsep}{6pt}
+\begin{tabular}{@{}llrrrrrr@{}}
+\toprule
+Workload & Copy & Total & Processor running & Waiting on bus & DMA copying & Matrix unit busy & Share busy\\
+\midrule
+\RowsBreak
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\columnwidth]{context.pdf}
+\caption{Cost of each generated token in the 40-token run. Attention takes a growing share as the context gets longer.}
+\label{fig:context}
+\end{figure}
+
+\section{Where the Cycles Go, in Numbers}
+\label{app:break}
+Table~\ref{tab:break} has the numbers behind Fig.~\ref{fig:breakdown}, together with a single large product. The first three parts add up to the total. The matrix unit works while the processor waits for it, so its cycles are contained in the others and not added to them. The two limits in Section~IV are found by subtracting the \emph{DMA copying} or the \emph{matrix unit busy} column from the total.
+
+
+\begin{table}[H]
+\caption{Speedup of accelerators with DMA over the three processor versions}
+\label{tab:base}
+\centering\footnotesize
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+& No multiply & Fast software & CPU\\
+\midrule
+\RowsBaseline
+\bottomrule
+\end{tabular}
+\end{table}
+
+The speedup depends strongly on the baseline (Table~\ref{tab:base}). Here both sides use the same processor version, so the accelerated side also has to multiply in software wherever the matrix unit is not used.
+
+\section{How the Measurements Were Made}
+\label{app:method}
+\textbf{Procedure.} Each run compiles a C program for one variant, loads it into the simulated instruction and data memories and runs the complete Verilog design. The program stores a marker before and after each part, and the test bench notes the cycle of each marker along with the cycles spent waiting on the bus, copying with the DMA and computing in each accelerator. At the end the outputs are read from the data memory and compared with the Python model, and the cycles are kept only if every word is equal. The results come from 15,602 such runs: 13,528 of the main benchmarks, 1,864 with the faster software multiply and 210 with the first matrix unit.
+
+\textbf{Test data.} Matrices have random 8-bit and 16-bit values, the sorter gets random 32-bit words, and the searcher gets sorted tables with random gaps. All random data comes from fixed seeds, so every run can be repeated exactly.
+
+\textbf{Tools.} Icarus Verilog 13.0, GCC 16.1 for RISC-V with \texttt{-O2}, Python 3.11 with NumPy, PyTorch for the training only, and Spike as the reference RISC-V simulator.
+
+\textbf{Repeating it.} From a copy of the repository, \texttt{make all} runs all test benches. The following commands, from the folder \texttt{benchmarks}, repeat the measurements and the random tests:
+\begin{Verbatim}[fontsize=\fontsize{7}{8.4}\selectfont, xleftmargin=3mm]
+python llm/fetch.py         # download the model
+python run.py --smoke       # a quick check
+python run.py               # all main results
+python ablation/fastmul.py  # faster software multiply
+python ablation/old_mac.py  # first matrix unit
+python fuzz/cpu.py          # random programs
+python fuzz/soc.py          # random accelerator work
+python figures.py           # charts and tables
+\end{Verbatim}
+
+\section{Verification}
+\label{app:verif}
+\begin{table}[H]
+\caption{Checks on the hardware}
+\centering\footnotesize
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{.38\columnwidth}>{\raggedright\arraybackslash}p{.54\columnwidth}@{}}
+\toprule
+Check & Result\\
+\midrule
+Official RISC-V tests & All 37 RV32I instruction tests and all 4 multiply tests pass\\
+Random programs against Spike, the reference RISC-V simulator & 104,200 programs, 146 million instructions, no mismatch\\
+Random accelerator programs against Python & 23,200 programs, 23 million result words, no mismatch\\
+Complete SoC, all units together & 929 checks pass\\
+Complete SoC, demo program and one matrix product & all checks pass\\
+Matrix unit & 72 tests pass\\
+DMA & 30 checks pass\\
+Sorter & 103 tests pass, 96 of them interrupted by the DMA\\
+Searcher & both test benches pass\\
+Bus master, test memory, both together & 32, 35 and 21 checks pass\\
+Parts of the processor & all 12 test benches pass\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Random tests.} Each random processor program has 1,500 instructions of all supported kinds, with extreme values such as the largest and smallest integers used on purpose. At the end all registers and the data region are compared with Spike. The accelerator programs use random sizes and full 32-bit values, and include sorting while the processor stores to memory and while the DMA copies.
+
+\textbf{Can the tests fail?} To check this we planted five bugs on purpose and ran 12 random programs against each. The three processor bugs (a jump to an odd address, a wrong sign in a multiply and an unsigned comparison) were caught by all 12. A sorter which ignores processor stores was caught by 10, and one which ignores the DMA by 4.
+
+\textbf{Bugs found and fixed.} The work also fixed four bugs in the design. The sorter lost a write when the processor stored to memory in the same cycle, \texttt{JALR} did not clear the lowest bit of its target, the DMA could not reach the matrix memory, and each access to the sorter's registers was carried out twice. Undoing any one of these fixes makes the test bench of the complete SoC fail.
+\end{document}
